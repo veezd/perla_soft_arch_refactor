@@ -1,0 +1,67 @@
+syntax = "proto3";
+
+package display;
+import "common.proto";
+import "vehicle.proto";
+import "faults.proto";
+import "health.proto";
+
+
+message DisplayState {
+    common.Header header = 1;
+    SpeedView speed = 2;
+    vehicle.Gear gear = 3;
+    LightsView lights = 4;
+    BatteryView battery = 5;
+    EnergyView energy = 6;
+    OdometerView odometer = 7;
+    FaultsView faults = 8;
+    SystemView system = 9;
+} // topic display/state
+
+message SpeedView {
+    double speed_kmh = 1;
+    common.Freshness freshness = 2;
+}
+
+message LightsView {
+    vehicle.Headlights headlights = 1;
+    vehicle.TurnSignal turn_left = 2;
+    vehicle.TurnSignal turn_right = 3;
+    bool hazard = 4;
+    common.Freshness freshness = 5;
+}
+
+message BatteryView {
+    double power_kw = 1;
+    optional double soc_pct = 2;
+    bool stale = 3;
+    common.Freshness freshness = 4;
+}
+
+message EnergyView {
+    double avg_power_kw = 1;
+    optional double consumption_kwh_per_km = 4;
+    double coverage = 5;
+    double interval_s = 6;
+    common.Freshness freshness = 7;
+}
+
+message OdometerView {
+    double total_km = 1;
+    bool valid = 2;
+    common.Freshness freshness = 3;
+}
+
+message FaultsView {
+    repeated faults.Fault top = 1;
+    uint32 max_faults_shown = 2;
+    uint32 total_active = 3;
+}
+
+message SystemView {
+    health.HealthState overall = 1;
+    common.Freshness freshness = 2;
+    repeated string warnings = 3;
+    bool data_link_ok = 4;
+}

@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package faults;
+import "common.proto";
+
+message Fault {
+    string node = 1;
+    string frame_name = 2; // pelna nazwa ramki
+    uint32 code = 3;
+    string name = 4;
+    int64 raised_unix_ns = 5; // pierwsze wystapienie kodu
+    int64 last_seen_unix_ns = 6; // ostatnie potwierdzenie
+    uint32 occurrences = 7;
+    FaultKind kind = 8;
+}
+
+enum FaultKind {
+    FAULT_UNSPECIFIED = 0;
+    REPORTED = 1;
+    NODE_SILENT = 2;
+}
+
+message ActiveFaults {
+    common.Header header = 1;
+    repeated Fault faults = 2;
+} // topic faults/active
+
+message FaultEvent {
+    common.Header header = 1;
+    FaultEventType type = 2;
+    Fault fault = 3;
+    optional uint32 previous_code = 4;
+    bool restored = 5; // True dla odtworzenia stanu po starcie uslugi (retained/snapshot), pozwala odroznic restart od nowej usterki
+} // topic faults/events
+
+enum FaultEventType {
+    FAULT_TYPE_UNSPECIFIED = 0;
+    RAISED = 1;
+    CHANGED = 2;
+    CLEARED = 3;
+}

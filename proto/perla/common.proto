@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package common;
+
+message Header {
+    string service = 1; // nazwa uslugi publikujacej
+    uint64 seq = 2; // licznik wyslanych wiado, luka = zgubiona, spadek = restart nadawcy
+    int64 published_unix_ns = 3;
+    int64 published_mono_ns = 4;
+    int64 source_unix_ns = 5; // czas odebrania przez can-bridge, pole timestamp
+    int64 source_mono_ns = 6; // czas odebrania danych w can-gateaway
+}
+
+enum Freshness {
+    FRESH_UNSPECIFIED = 0;
+    FRESH = 1;
+    STALE = 2;
+    MISSING = 3;
+}

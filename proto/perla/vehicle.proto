@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package vehicle;
+import "common.proto";
+
+message Speed {
+    common.Header header = 1;
+    double speed_kmh = 2; // wazne gdy valid
+    bool valid = 3; // false gdy oba silniki nieaktualne
+    SpeedSource source = 4; 
+    optional double left_rpm = 5;
+    optional double right_rpm = 6; // te dane mozna ew. uzyc do diagnostyki
+} // topic vehicle/speed
+
+enum SpeedSource {
+    SPD_SRC_UNSPECIFIED = 0;
+    BOTH = 1;
+    LEFT_ONLY = 2;
+    RIGHT_ONLY = 3;
+    NONE = 4; // tu chodzi o odczyty z silnikow
+}
+
+message Odometer {
+    common.Header header = 1;
+    double total_km = 2; // zapisany + niezapisany
+    double persisted_km = 3; // wartosc ostatnia z dysku
+    bool valid = 4; // false gdy nie udalo sie odczytac przebiegu
+} // topic vehicle/odometer
+
+message VehicleStatus {
+    common.Header header = 1;
+    Gear gear = 2;
+    common.Freshness gear_freshness = 3;
+    Headlights headlights = 4;
+    TurnSignal turn_left = 5;
+    TurnSignal turn_right = 6;
+    bool hazard = 7;
+    bool lights_known = 8; // false dopoki nie przyszla ramka z Dashboard_Lights
+} // topic vehicle/status
+
+enum Gear {
+    GEAR_UNSPECIFIED = 0;
+    P = 1;
+    R = 2;
+    N = 3;
+    D = 4;
+    GEAR_UNKNOWN = 5;
+}
+
+enum Headlights {
+    HD_LIGHTS_UNSPECIFIED = 0;
+    OFF = 1;
+    AUTO = 2;
+    DAY = 3;
+    NIGHT = 4;
+    HIGH_BEAMS = 5;
+    HEADLIGHTS_UNKNOWN = 6;
+}
+
+enum TurnSignal {
+    TURN_UNSPECIFIED = 0;
+    TURN_OFF = 1;
+    TURN_ONCE = 2;
+    TURN_ON = 3;
+    TURN_UNKNOWN = 4;
+}
