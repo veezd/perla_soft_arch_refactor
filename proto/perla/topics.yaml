@@ -1,0 +1,19 @@
+# za komentarzem sa typy wiado protobuf jakie sa publikowane pod topikiem
+---
+- can/frame/{FrameName} # CanFrame
+- can/log/decoded       # DecodedBatch
+- can/log/raw           # RawBatch
+- can/link              # CanLinkStatus
+- can/tx/request        # CanTxRequest
+- can/tx/result         # CanTxResult
+- vehicle/speed         # Speed
+- vehicle/odometer      # Odometer
+- vehicle/status        # VehicleStatus
+- battery/pack          # BatteryPack
+- energy/window         # EnergyWindow
+- faults/active         # ActiveFaults
+- faults/events         # FaultEvent
+- display/state         # DisplayState
+- svc/{service}/health  # ServiceHealth
+- system/health         # SystemHealth
+...
