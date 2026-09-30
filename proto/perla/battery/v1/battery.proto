@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+package battery.v1;
+
+import "common/v1/common.proto";
+
+message BatteryPack {
+  common.v1.Header header = 1;
+  double voltage_v = 2;
+  double current_a = 3;
+  double power_kw = 4; // + pobor, - ladowanie
+  optional double soc_pct = 5; // state of charge z BMS_JK
+  bool stale = 6; // true gdy ostatnia ramka byla niewiarygodna (blad JK)
+  StaleReason stale_reason = 7;
+  uint32 status_flags = 8; // statusflags do diagnostyki
+} // topic battery/pack
+
+enum StaleReason {
+  STALE_REASON_STALE_RSN_UNSPECIFIED = 0;
+  STALE_REASON_JK_COMM_ERROR = 1;
+  STALE_REASON_INVALID_VOLTAGE = 2;
+  STALE_REASON_SIGNAL_MISSING = 3;
+  STALE_REASON_NO_FRESH_FRAME = 4;
+}
+
+message EnergyWindow { // To ogolnie bedzie pewnie do przepisania, vibe slop klasa pisana na kolanie
+  common.v1.Header header = 1;
+  double avg_power_kw = 2;
+  optional double consumption_kwh_per_km = 3;
+  double energy_kwh = 4;
+  double distance_km = 5;
+  double interval_s = 6;
+  double coverage = 7;
+} // topic energy/window

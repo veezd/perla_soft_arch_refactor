@@ -1,0 +1,67 @@
+syntax = "proto3";
+
+package display.v1;
+
+import "common/v1/common.proto";
+import "faults/v1/faults.proto";
+import "health/v1/health.proto";
+import "vehicle/v1/vehicle.proto";
+
+message DisplayState {
+  common.v1.Header header = 1;
+  SpeedView speed = 2;
+  vehicle.v1.Gear gear = 3;
+  LightsView lights = 4;
+  BatteryView battery = 5;
+  EnergyView energy = 6;
+  OdometerView odometer = 7;
+  FaultsView faults = 8;
+  SystemView system = 9;
+} // topic display/state
+
+message SpeedView {
+  double speed_kmh = 1;
+  common.v1.Freshness freshness = 2;
+}
+
+message LightsView {
+  vehicle.v1.Headlights headlights = 1;
+  vehicle.v1.TurnSignal turn_left = 2;
+  vehicle.v1.TurnSignal turn_right = 3;
+  bool hazard = 4;
+  common.v1.Freshness freshness = 5;
+}
+
+message BatteryView {
+  double power_kw = 1;
+  optional double soc_pct = 2;
+  bool stale = 3;
+  common.v1.Freshness freshness = 4;
+}
+
+message EnergyView {
+  double avg_power_kw = 1;
+  optional double consumption_kwh_per_km = 4;
+  double coverage = 5;
+  double interval_s = 6;
+  common.v1.Freshness freshness = 7;
+}
+
+message OdometerView {
+  double total_km = 1;
+  bool valid = 2;
+  common.v1.Freshness freshness = 3;
+}
+
+message FaultsView {
+  repeated faults.v1.Fault top = 1;
+  uint32 max_faults_shown = 2;
+  uint32 total_active = 3;
+}
+
+message SystemView {
+  health.v1.HealthState overall = 1;
+  common.v1.Freshness freshness = 2;
+  repeated string warnings = 3;
+  bool data_link_ok = 4;
+}

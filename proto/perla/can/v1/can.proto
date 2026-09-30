@@ -1,0 +1,87 @@
+syntax = "proto3";
+
+package can.v1;
+
+import "common/v1/common.proto";
+
+message CanSignal {
+  string name = 1;
+  double value = 2;
+  string unit = 3; // moze tez byc kodem bledu z CSV (tak dziala can-bridge)
+}
+
+message CanFrame {
+  common.v1.Header header = 1;
+  string frame_name = 2;
+  repeated CanSignal signals = 3;
+  bool from_snapshot = 4;
+} // topic can/frame/{FrameName}, ramki zawsze publikowane w calosci
+
+message DecodedEntry {
+  string frame_name = 1;
+  repeated CanSignal signals = 2;
+  int64 source_unix_ns = 3;
+  int64 source_mono_ns = 4;
+  bool from_snapshot = 5;
+}
+
+message DecodedBatch {
+  common.v1.Header header = 1;
+  repeated DecodedEntry frames = 2;
+  int64 window_start_mono_ns = 3;
+  uint32 dropped_before = 4;
+} // topic can/log/decoded
+
+message RawFrame {
+  uint32 can_id = 1;
+  bool extended = 2;
+  bytes data = 3;
+  int64 source_unix_ns = 4;
+  int64 source_mono_ns = 5;
+  bool from_snapshot = 6;
+}
+
+message RawBatch {
+  common.v1.Header header = 1;
+  repeated RawFrame frames = 2;
+  int64 window_start_mono_ns = 3;
+  uint32 dropped_before = 4;
+} // topic can/log/raw
+
+message CanLinkStatus {
+  common.v1.Header header = 1;
+  bool bridge_connected = 2;
+  int64 connected_since_unix_ns = 3;
+  uint32 last_frame_age_ms = 4;
+  float decoded_rate_hz = 5;
+  float raw_rate_hz = 6;
+  uint32 reconnects_total = 7;
+  uint64 dropped_total = 8;
+} // topic can/link
+
+message CanTxRequest {
+  common.v1.Header header = 1;
+  string command_id = 2;
+  uint32 can_id = 3;
+  optional bool extended = 4;
+  bytes data = 5;
+  string requested_by = 6;
+} // topic can/tx/request
+
+message CanTxResult {
+  common.v1.Header header = 1;
+  string command_id = 2;
+  TxStatus status = 3;
+  string detail = 4;
+} // topic can/tx/result
+
+enum TxStatus {
+  TX_STATUS_UNSPECIFIED = 0;
+  TX_STATUS_CONFIRMED_ON_BUS = 1;
+  TX_STATUS_SENT_UNCONFIRMED = 2;
+  TX_STATUS_REJECTED_NOT_ALLOWED = 3;
+  TX_STATUS_REJECTED_INVALID = 4;
+  TX_STATUS_REJECTED_RATE_LIMIT = 5;
+  TX_STATUS_REJECTED_BRIDGE_DOWN = 6;
+  TX_STATUS_DUPLICATE = 7;
+}

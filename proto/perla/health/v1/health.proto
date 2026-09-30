@@ -1,0 +1,63 @@
+syntax = "proto3";
+
+package health.v1;
+
+import "common/v1/common.proto";
+
+message ServiceHealth {
+  common.v1.Header header = 1;
+  string service = 2;
+  string version = 3;
+  HealthState state = 4;
+  string reason = 5;
+  uint32 uptime_s = 6;
+  map<string, uint64> counters = 7;
+  map<string, double> gauges = 8;
+} // topic svc/{service}/health
+
+enum HealthState {
+  HEALTH_STATE_UNSPECIFIED = 0;
+  HEALTH_STATE_STARTING = 1;
+  HEALTH_STATE_OK = 2;
+  HEALTH_STATE_DEGRADED = 3;
+  HEALTH_STATE_FAILED = 4;
+  HEALTH_STATE_STOPPING = 5;
+  HEALTH_STATE_OFFLINE = 6;
+}
+
+message SystemHealth {
+  common.v1.Header header = 1;
+  HealthState overall = 2; // najgorszy stan w health-monitor
+  repeated ServiceSummary services = 3;
+  double cpu_temp_c = 4;
+  bool throttled_now = 5;
+  bool throttled_since_boot = 6;
+  uint32 mem_available_mb = 7;
+  double data_disk_free_pct = 8;
+  CanBusState can_state = 9;
+  uint32 can_restarts = 10;
+  bool clock_plausible = 11;
+  repeated Warning warnings = 12;
+} // topic system/health
+
+message ServiceSummary {
+  string service = 1;
+  HealthState state = 2;
+  string reason = 3;
+  uint64 last_seen_age_ms = 4;
+}
+
+enum CanBusState {
+  CAN_BUS_STATE_UNSPECIFIED = 0;
+  CAN_BUS_STATE_ERROR_ACTIVE = 1;
+  CAN_BUS_STATE_ERROR_WARNING = 2;
+  CAN_BUS_STATE_ERROR_PASSIVE = 3;
+  CAN_BUS_STATE_BUS_OFF = 4;
+  CAN_BUS_STATE_IFACE_DOWN = 5;
+}
+
+message Warning {
+  uint32 code = 1;
+  string text = 2;
+  string severity = 3; // to mozna kiedys zmienic na enuma
+}
