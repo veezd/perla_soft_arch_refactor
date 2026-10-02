@@ -1,4 +1,5 @@
 services/gen
+services/pkg
 tools/gen
 build/
 dist/

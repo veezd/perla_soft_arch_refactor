@@ -41,10 +41,10 @@ message BatteryView {
 
 message EnergyView {
   double avg_power_kw = 1;
-  optional double consumption_kwh_per_km = 4;
-  double coverage = 5;
-  double interval_s = 6;
-  common.v1.Freshness freshness = 7;
+  optional double consumption_kwh_per_km = 2;
+  double coverage = 3;
+  double interval_s = 4;
+  common.v1.Freshness freshness = 5;
 }
 
 message OdometerView {

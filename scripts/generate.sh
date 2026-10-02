@@ -17,4 +17,7 @@ mkdir -p "$ROOT_DIR/services/gen"
 rm -rf "$ROOT_DIR/tools/gen"
 mkdir -p "$ROOT_DIR/tools/gen"
 
+mkdir -p "$ROOT_DIR/services/pkg/topics"
+cp $ROOT_DIR/proto/perla/topics.yaml $ROOT_DIR/services/pkg/topics
+
 buf generate --template "$ROOT_DIR/buf.gen.yaml"
