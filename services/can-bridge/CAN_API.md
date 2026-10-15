@@ -1,880 +1,3884 @@
-# API wygenerowanego pakietu CAN (`CAN_DB.dbc.go`)
-
-Ten dokument opisuje, co udostępnia kod wygenerowany przez `cantool` (biblioteka
-[`go.einride.tech/can`](https://github.com/einride/can-go), v0.17.0) z pliku
-[`can-db/CAN_DB.dbc`](../../can-db/CAN_DB.dbc). Po lekturze nie trzeba zaglądać do
-[`generated/CAN_DB.dbc.go`](generated/CAN_DB.dbc.go) (ok. 29 tys. linii) — wystarczy znać
-nazwę wiadomości i sygnału z DBC, a resztę da się z nich wywnioskować.
-
-Wszystkie przykłady zostały skompilowane i uruchomione na tym pakiecie; komentarze `// →`
-pokazują faktyczny wynik.
-
----
-
-## Spis treści
-
-1. [Szybki start](#1-szybki-start)
-2. [Mapa pakietu](#2-mapa-pakietu)
-3. [Konwencja nazw: DBC → Go](#3-konwencja-nazw-dbc--go)
-4. [Struktura wiadomości (`<Msg>`)](#4-struktura-wiadomości-msg)
-5. [Sygnały: typy, wartości fizyczne i surowe](#5-sygnały-typy-wartości-fizyczne-i-surowe)
-6. [Typy wyliczeniowe sygnałów (`<Msg>_<Signal>`)](#6-typy-wyliczeniowe-sygnałów-msg_signal)
-7. [Interfejsy `<Msg>Reader` i `<Msg>Writer`](#7-interfejsy-msgreader-i-msgwriter)
-8. [Interfejsy z biblioteki einride](#8-interfejsy-z-biblioteki-einride)
-9. [Deskryptory: `Messages()`, `Nodes()`, `Database()`](#9-deskryptory-messages-nodes-database)
-10. [Czego pakiet NIE generuje](#10-czego-pakiet-nie-generuje)
-11. [Przykład end-to-end: SocketCAN](#11-przykład-end-to-end-socketcan)
-12. [Pułapki](#12-pułapki)
-13. [Znane problemy w obecnym DBC](#13-znane-problemy-w-obecnym-dbc)
-14. [Załącznik: katalog wiadomości](#14-załącznik-katalog-wiadomości)
-
----
-
-## 1. Szybki start
+# package CANDBcan
 
 ```go
-import candb "can-bridge/generated" // nazwa pakietu to CANDBcan; alias skraca zapis
+import candb "can-bridge/generated"
+```
 
-// Kodowanie: struktura → ramka CAN
-msg := candb.NewPedals_JTSN_WORKS().
-    SetAccelPedal(42).
-    SetSteering(-12.3)
-frame := msg.Frame()
-fmt.Println(frame) // → 041#00002A85FF
+Pakiet CANDBcan koduje i dekoduje wiadomości CAN zdefiniowane w [can-db/CAN_DB.dbc](../../can-db/CAN_DB.dbc).
 
-// Dekodowanie: ramka CAN → struktura (gdy znasz typ)
+Plik [generated/CAN_DB.dbc.go](generated/CAN_DB.dbc.go) generuje `cantool` z biblioteki [go.einride.tech/can](https://pkg.go.dev/go.einride.tech/can@v0.17.0) v0.17.0. Nie edytuj go ręcznie: po zmianie DBC uruchom [scripts/generate.sh](../../scripts/generate.sh).
+
+## Overview
+
+Dla każdej wiadomości `BO_` z DBC generowany jest ten sam zestaw identyfikatorów. W tej dokumentacji `Msg` oznacza nazwę wiadomości (np. `Pedals_JTSN_WORKS`), `Signal` nazwę sygnału (np. `Steering`), a `T` typ surowej wartości sygnału. Lista wszystkich wiadomości z dokładnymi sygnaturami jest w [Katalogu wiadomości](#katalog-wiadomości).
+
+| DBC | Go |
+|---|---|
+| `BO_ 65 Pedals_JTSN_WORKS` | `Pedals_JTSN_WORKS`, `NewPedals_JTSN_WORKS`, `Pedals_JTSN_WORKSReader`, `…Writer`, `…Descriptor` |
+| `SG_ Steering` | `Steering`, `SetSteering`, a dla sygnałów fizycznych także `RawSteering`, `SetRawSteering` |
+| `VAL_ 993 PRND 0 "P" …` | `Dashboard_Control_PRND` i stałe `Dashboard_Control_PRND_P`, … |
+| `BU_: Pedals` | pole `Nodes().Pedals` |
+
+Getter zawsze zaczyna się wielką literą, a setter dokleja `Set` bez zmiany wielkości liter: sygnał `headlights` daje `Headlights` i `Setheadlights`. Z nazw stałych usuwane są znaki niedozwolone w Go (`"MORE_HALF"` → `CoolingCabinManual_FanManual_MOREHALF`).
+
+### Typy sygnałów
+
+| Sygnał w DBC | `T` |
+|---|---|
+| ma tabelę wartości `VAL_` | [Msg_Signal](#type-msg_signal) |
+| 1 bit | `bool` |
+| do 8, 16, 32, 64 bitów | `uint8` … `uint64`, a dla sygnałów ze znakiem (`@1-`) `int8` … `int64` |
+
+Sygnał jest *fizyczny*, gdy ma skalę różną od 1, offset różny od 0 albo zakres `[min|max]` węższy od zakresu bitowego. Wtedy [Signal](#func-msg-signal) i [SetSignal](#func-msg-setsignal) operują na `float64` (`raw × scale + offset`, przycięte do `[min, max]`), a wartość surową obsługują [RawSignal](#func-msg-rawsignal) i [SetRawSignal](#func-msg-setrawsignal). Pozostałe sygnały mają tylko `Signal` i `SetSignal` z typem `T`.
+
+### Przepływ danych
+
+```
+          SetSignal(v)              Frame, MarshalFrame
+ kod  ─────────────────►  *Msg  ──────────────────────────►  can.Frame
+      ◄─────────────────        ◄──────────────────────────
+          Signal()                  UnmarshalFrame,
+                                    Messages().UnmarshalFrame
+```
+
+Każdy `*Msg` implementuje `can.FrameMarshaler`, `can.FrameUnmarshaler`, `can.Message` i [generated.Message](https://pkg.go.dev/go.einride.tech/can@v0.17.0/pkg/generated#Message), więc można go przekazać np. do `socketcan.Transmitter.TransmitMessage`.
+
+### Czego pakiet nie generuje
+
+- Kodu węzłów (`canrunner`, okresowe nadawanie), bo w DBC nie ma atrybutu `GenMsgSendType`. Okresowe nadawanie trzeba napisać samodzielnie, np. z `time.Ticker` i `Descriptor().CycleTime`.
+- Wartości startowych (`GenSigStartValue`): [Reset](#func-msg-reset) zawsze zeruje.
+- Synchronizacji: `*Msg` nie jest bezpieczny przy współbieżnym użyciu z wielu goroutine.
+- Multipleksacji ani sygnałów IEEE float, bo DBC ich nie zawiera.
+
+<details>
+<summary>Example</summary>
+
+```go
+// Kodowanie: wiadomość → ramka
+frame := candb.NewPedals_JTSN_WORKS().
+	SetAccelPedal(42).
+	SetSteering(-12.3).
+	Frame()
+fmt.Println(frame)
+
+// Dekodowanie, gdy typ jest znany
 var p candb.Pedals_JTSN_WORKS
-if err := p.UnmarshalFrame(frame); err != nil { /* zła ramka */ }
-fmt.Println(p.AccelPedal(), p.Steering()) // → 42 -12.3
+if err := p.UnmarshalFrame(frame); err != nil {
+	panic(err)
+}
+fmt.Println(p.AccelPedal(), p.Steering())
 
-// Dekodowanie: dowolna ramka z busa (gdy nie znasz typu)
+// Dekodowanie dowolnej ramki z busa
 m, err := candb.Messages().UnmarshalFrame(frame)
-if err == nil {
-    fmt.Println(m) // → {BrakesLinear: 0%, BrakesHall: 0%, AccelPedal: 42%, Steering: -12.3mm}
+if err != nil {
+	panic(err)
+}
+fmt.Println(m)
+```
+
+Output:
+
+```
+041#00002A85FF
+42 -12.3
+{BrakesLinear: 0%, BrakesHall: 0%, AccelPedal: 42%, Steering: -12.3mm}
+```
+
+</details>
+
+<details>
+<summary>Example (GeneratedMessage)</summary>
+
+```go
+func logAny(m generated.Message) {
+	d := m.Descriptor()
+	fmt.Printf("[%s 0x%X od %s] %v\n", d.Name, d.ID, d.SenderNode, m)
+}
+
+// ...
+logAny(candb.NewDashboard_Control())
+logAny(candb.NewSafeState_Activ())
+```
+
+Output:
+
+```
+[Dashboard_Control 0x3E1 od Dashboard] {Absolute_Encoder: 540deg, PRND: P, Mode: Normal}
+[SafeState_Activ 0x1 od Vector__XXX] {}
+```
+
+</details>
+
+<details>
+<summary>Example (SocketCAN)</summary>
+
+```go
+ctx := context.Background()
+conn, err := socketcan.DialContext(ctx, "can", "vcan0")
+if err != nil {
+	log.Fatal(err)
+}
+defer conn.Close()
+
+// Nadawanie: każdy *Msg jest can.Message
+tx := socketcan.NewTransmitter(conn)
+msg := candb.NewDashboard_Control().SetPRND(candb.Dashboard_Control_PRND_D)
+if err := tx.TransmitMessage(ctx, msg); err != nil {
+	log.Fatal(err)
+}
+
+// Podgląd ostatnich wartości: http://localhost:8080/can
+var mu sync.Mutex
+last := map[uint32]generated.Message{}
+http.HandleFunc("/can", func(w http.ResponseWriter, r *http.Request) {
+	mu.Lock()
+	defer mu.Unlock()
+	msgs := make([]generated.Message, 0, len(last))
+	for _, m := range last {
+		msgs = append(msgs, m)
+	}
+	candebug.ServeMessagesHTTP(w, r, msgs)
+})
+go func() { log.Println(http.ListenAndServe(":8080", nil)) }()
+
+// Odbiór
+rx := socketcan.NewReceiver(conn)
+for rx.Receive() {
+	m, err := candb.Messages().UnmarshalFrame(rx.Frame())
+	if err != nil {
+		continue // ramka spoza DBC albo z innym DLC
+	}
+	mu.Lock()
+	last[m.Descriptor().ID] = m
+	mu.Unlock()
+
+	switch m := m.(type) {
+	case *candb.Pedals_JTSN_WORKS:
+		log.Printf("gaz: %.0f%%, skręt: %.1f mm", m.AccelPedal(), m.Steering())
+	case *candb.BMSMaster_MasterVoltCurrTemp:
+		log.Printf("pakiet: %.2f V", m.BMSMaster_MasterBatteryVoltage())
+	default:
+		log.Println(m.Descriptor().Name, m)
+	}
+}
+if err := rx.Err(); err != nil {
+	log.Fatal(err)
 }
 ```
 
-To pokrywa 90% użycia. Reszta dokumentu wyjaśnia, co dokładnie się dzieje i gdzie są haczyki.
+</details>
 
----
+## Index
 
-## 2. Mapa pakietu
+- [func Messages() \*MessagesDescriptor](#func-messages)
+- [func Nodes() \*NodesDescriptor](#func-nodes)
+- [type MessagesDescriptor](#type-messagesdescriptor)
+  - [func (md \*MessagesDescriptor) Database() \*descriptor.Database](#func-messagesdescriptor-database)
+  - [func (md \*MessagesDescriptor) UnmarshalFrame(f can.Frame) (generated.Message, error)](#func-messagesdescriptor-unmarshalframe)
+- [type Msg](#type-msg)
+  - [func NewMsg() \*Msg](#func-newmsg)
+  - [func (m \*Msg) CopyFrom(o MsgReader) \*Msg](#func-msg-copyfrom)
+  - [func (m \*Msg) Descriptor() \*descriptor.Message](#func-msg-descriptor)
+  - [func (m \*Msg) Frame() can.Frame](#func-msg-frame)
+  - [func (m \*Msg) MarshalFrame() (can.Frame, error)](#func-msg-marshalframe)
+  - [func (m \*Msg) RawSignal() T](#func-msg-rawsignal)
+  - [func (m \*Msg) Reset()](#func-msg-reset)
+  - [func (m \*Msg) SetRawSignal(v T) \*Msg](#func-msg-setrawsignal)
+  - [func (m \*Msg) SetSignal(v float64) \*Msg](#func-msg-setsignal)
+  - [func (m \*Msg) Signal() float64](#func-msg-signal)
+  - [func (m \*Msg) String() string](#func-msg-string)
+  - [func (m \*Msg) UnmarshalFrame(f can.Frame) error](#func-msg-unmarshalframe)
+- [type MsgDescriptor](#type-msgdescriptor)
+- [type MsgReader](#type-msgreader)
+- [type MsgWriter](#type-msgwriter)
+- [type Msg_Signal](#type-msg_signal)
+  - [func (v Msg_Signal) String() string](#func-msg_signal-string)
+- [type NodesDescriptor](#type-nodesdescriptor)
+- [Bugs](#bugs)
 
-Dla **każdej** z 117 wiadomości w DBC generowany jest ten sam zestaw elementów. Do tego dochodzi
-kilka elementów globalnych.
+### Examples
 
-```
-pakiet CANDBcan
-│
-├── dla każdej wiadomości <Msg> (np. Pedals_JTSN_WORKS):
-│   ├── type <Msg> struct                 ← wartości sygnałów (pola prywatne)
-│   ├── func New<Msg>() *<Msg>            ← konstruktor
-│   ├── type <Msg>Reader interface        ← tylko odczyt
-│   ├── type <Msg>Writer interface        ← tylko zapis
-│   ├── type <Msg>Descriptor struct       ← metadane: ID, DLC, bity sygnałów, skale…
-│   └── dla każdego sygnału z tabelą wartości (VAL_):
-│       ├── type <Msg>_<Signal> uint8|bool   ← typ wyliczeniowy
-│       ├── const <Msg>_<Signal>_<Nazwa>     ← nazwane wartości
-│       └── func (<Msg>_<Signal>) String()
-│
-└── elementy globalne:
-    ├── func Messages() *MessagesDescriptor   ← deskryptory wszystkich wiadomości
-    │   ├── .UnmarshalFrame(can.Frame)        ← dekoder „po ID”
-    │   └── .Database()                       ← cała baza DBC jako dane
-    └── func Nodes() *NodesDescriptor         ← deskryptory węzłów (BU_)
-```
+- [Package](#overview)
+- [Package (GeneratedMessage)](#overview)
+- [Package (SocketCAN)](#overview)
+- [Messages](#func-messages)
+- [MessagesDescriptor.Database](#func-messagesdescriptor-database)
+- [MessagesDescriptor.UnmarshalFrame](#func-messagesdescriptor-unmarshalframe)
+- [NewMsg](#func-newmsg)
+- [Msg.CopyFrom](#func-msg-copyfrom)
+- [Msg.Descriptor](#func-msg-descriptor)
+- [Msg.Frame](#func-msg-frame)
+- [Msg.Reset](#func-msg-reset)
+- [Msg.SetSignal (Chaining)](#func-msg-setsignal)
+- [Msg.SetSignal (Physical)](#func-msg-setsignal)
+- [Msg.Signal](#func-msg-signal)
+- [Msg.String](#func-msg-string)
+- [Msg.UnmarshalFrame](#func-msg-unmarshalframe)
+- [MsgDescriptor](#type-msgdescriptor)
+- [MsgReader](#type-msgreader)
+- [MsgWriter](#type-msgwriter)
+- [Msg_Signal](#type-msg_signal)
+- [Msg_Signal (Bool)](#type-msg_signal)
+- [Msg_Signal (Physical)](#type-msg_signal)
 
-Przepływ danych:
+## Constants
 
-```
-           SetX(...)                 Frame() / MarshalFrame()
- Twój kod ──────────►  <Msg> struct  ─────────────────────────►  can.Frame ──► bus
-           X()       ◄──────────────  ◄─────────────────────────
-                                      UnmarshalFrame(frame)
-                                      Messages().UnmarshalFrame(frame)
-```
+Ta sekcja jest pusta. Stałe typów wyliczeniowych są opisane przy [type Msg_Signal](#type-msg_signal).
 
-Struktura `<Msg>` przechowuje **surowe** (zakodowane) wartości sygnałów. Gettery i settery
-„fizyczne” przeliczają je w locie według skali/offsetu z DBC.
+## Variables
 
----
+Ta sekcja jest pusta.
 
-## 3. Konwencja nazw: DBC → Go
+## Functions
 
-| Element w DBC | Identyfikator Go | Przykład |
-|---|---|---|
-| Plik `CAN_DB.dbc` | pakiet `CANDBcan` | `import candb "can-bridge/generated"` |
-| Wiadomość `BO_ 65 Pedals_JTSN_WORKS` | typ `Pedals_JTSN_WORKS` | `candb.Pedals_JTSN_WORKS` |
-| — | konstruktor `New<Msg>` | `candb.NewPedals_JTSN_WORKS()` |
-| — | interfejsy `<Msg>Reader`, `<Msg>Writer` | `candb.Pedals_JTSN_WORKSReader` |
-| — | deskryptor `<Msg>Descriptor` | `candb.Messages().Pedals_JTSN_WORKS` |
-| Sygnał `SG_ AccelPedal` | getter `AccelPedal()`, setter `SetAccelPedal(v)` | `msg.AccelPedal()` |
-| Sygnał skalowany | dodatkowo `RawAccelPedal()`, `SetRawAccelPedal(v)` | `msg.RawSteering()` |
-| `VAL_ 993 PRND 0 "P" 1 "R" …` | typ `Dashboard_Control_PRND` | `candb.Dashboard_Control_PRND` |
-| — | stałe `<Msg>_<Signal>_<Opis>` | `candb.Dashboard_Control_PRND_D` |
-| Węzeł `BU_: Pedals` | pole `Nodes().Pedals` | `candb.Nodes().Pedals.Name` |
-
-Uwagi do nazw:
-
-- **Getter zawsze zaczyna się wielką literą, setter dokleja `Set` bez zmiany wielkości liter.**
-  Dla sygnałów z DBC pisanych małą literą wychodzi niesymetrycznie:
-  sygnał `headlights` → getter `Headlights()`, ale setter `Setheadlights(...)`.
-  Typ wyliczeniowy zachowuje oryginalną nazwę: `LightsFR_Status_headlights`.
-- Stałe enumów są oczyszczane z niedozwolonych znaków: opis `"MORE_HALF"` →
-  `CoolingCabinManual_FanManual_MOREHALF` (ale `String()` zwraca oryginalne `"MORE_HALF"`).
-
----
-
-## 4. Struktura wiadomości (`<Msg>`)
-
-Każda wiadomość to struktura z prywatnymi polami (`xxx_<Signal>`). Nie da się ich ustawić
-bezpośrednio — tylko przez metody poniżej. Dzięki temu struktura **zawsze** zawiera wartości
-mieszczące się w zakresie bitowym sygnału i zawsze da się ją zakodować do ramki.
-
-Wartość zerowa struktury (`var m candb.X`) jest poprawna i równoważna `candb.NewX()`.
-
-### `New<Msg>() *<Msg>`
-
-Tworzy wiadomość z wyzerowanymi sygnałami (wywołuje `Reset()`).
+### func Messages
 
 ```go
-d := candb.NewDashboard_Control()
-fmt.Println(d) // → {Absolute_Encoder: 540deg, PRND: P, Mode: Normal}
+func Messages() *MessagesDescriptor
 ```
 
-> Wartość `540deg` to nie błąd generatora, tylko DBC — patrz [§13](#13-znane-problemy-w-obecnym-dbc).
+Messages zwraca deskryptory wszystkich 117 wiadomości z DBC. Dane są wkompilowane w pakiet (plik `.dbc` nie jest potrzebny w runtime) i współdzielone globalnie, więc nie wolno ich modyfikować.
 
-### `(*<Msg>) Reset()`
+<details>
+<summary>Example</summary>
 
-Zeruje wszystkie surowe wartości sygnałów (`0` / `false`). Pozwala wielokrotnie używać tej
-samej struktury bez alokacji.
+```go
+md := candb.Messages().Pedals_JTSN_WORKS
+fmt.Println(md.Name, md.ID, md.Length, md.CycleTime)
+```
+
+Output:
+
+```
+Pedals_JTSN_WORKS 65 5 100ms
+```
+
+</details>
+
+### func Nodes
+
+```go
+func Nodes() *NodesDescriptor
+```
+
+Nodes zwraca deskryptory 26 węzłów z sekcji `BU_`.
+
+<details>
+<summary>Example</summary>
+
+```go
+fmt.Println(candb.Nodes().Pedals.Name)
+```
+
+Output:
+
+```
+Pedals
+```
+
+</details>
+
+## Types
+
+### type MessagesDescriptor
+
+```go
+type MessagesDescriptor struct {
+	Pedals_STATIC_EnginesNMT *Pedals_STATIC_EnginesNMTDescriptor
+	SafeState_Activ          *SafeState_ActivDescriptor
+	// ... jedno pole dla każdej wiadomości
+}
+```
+
+MessagesDescriptor zawiera [MsgDescriptor](#type-msgdescriptor) każdej wiadomości w polu o jej nazwie.
+
+#### func (\*MessagesDescriptor) Database
+
+```go
+func (md *MessagesDescriptor) Database() *descriptor.Database
+```
+
+Database zwraca całą bazę DBC jako [descriptor.Database](https://pkg.go.dev/go.einride.tech/can@v0.17.0/pkg/descriptor#Database). Pozwala w runtime wyszukać wiadomość, sygnał lub węzeł po ID i nazwie (`Message(id)`, `Signal(id, name)`, `Node(name)`) i odczytać sygnał bez znajomości wygenerowanego typu.
+
+<details>
+<summary>Example</summary>
+
+```go
+db := candb.Messages().Database()
+fmt.Println(db.Name(), len(db.Messages), len(db.Nodes))
+
+sig, _ := db.Signal(0x41, "Steering")
+frame := candb.NewPedals_JTSN_WORKS().SetSteering(-12.3).Frame()
+fmt.Println(sig.Name, sig.UnmarshalPhysical(frame.Data), sig.Unit)
+```
+
+Output:
+
+```
+CAN_DB 117 26
+Steering -12.3 mm
+```
+
+</details>
+
+#### func (\*MessagesDescriptor) UnmarshalFrame
+
+```go
+func (md *MessagesDescriptor) UnmarshalFrame(f can.Frame) (generated.Message, error)
+```
+
+UnmarshalFrame wybiera typ wiadomości na podstawie `f.ID`, dekoduje ramkę do nowej struktury i zwraca ją jako `generated.Message` (np. `*Pedals_JTSN_WORKS`). Konkretny typ można odczytać przez type switch. Zwraca błąd dla ID spoza DBC oraz w przypadkach opisanych przy [Msg.UnmarshalFrame](#func-msg-unmarshalframe).
+
+Każde wywołanie alokuje nową strukturę, więc zwrócony wskaźnik można bezpiecznie przechowywać. Przy dużym ruchu taniej jest rozpoznać ID samodzielnie (`Messages().Msg.ID`) i dekodować do ponownie używanej struktury przez [Msg.UnmarshalFrame](#func-msg-unmarshalframe).
+
+<details>
+<summary>Example</summary>
+
+```go
+frames := []can.Frame{
+	candb.NewDashboard_Control().SetPRND(candb.Dashboard_Control_PRND_D).Frame(),
+	candb.NewPedals_JTSN_WORKS().SetAccelPedal(42).Frame(),
+	{ID: 0x7FF, Length: 1},
+}
+for _, f := range frames {
+	m, err := candb.Messages().UnmarshalFrame(f)
+	if err != nil {
+		fmt.Println("błąd:", err)
+		continue
+	}
+	switch m := m.(type) {
+	case *candb.Pedals_JTSN_WORKS:
+		fmt.Println("gaz:", m.AccelPedal())
+	case *candb.Dashboard_Control:
+		fmt.Println("bieg:", m.PRND())
+	}
+}
+```
+
+Output:
+
+```
+bieg: D
+gaz: 42
+błąd: unmarshal CAN_DB frame: ID not in database: 2047
+```
+
+</details>
+
+### type Msg
+
+```go
+type Msg struct {
+	// zawiera prywatne pola z surowymi wartościami sygnałów
+}
+```
+
+Msg reprezentuje jedną wiadomość z DBC. Każda z 117 wiadomości ma własny typ z poniższymi metodami. Pola są prywatne, dlatego wartości zawsze mieszczą się w zakresie bitowym sygnałów, a wiadomość zawsze da się zakodować. Wartość zerowa jest gotowa do użycia i równoważna `NewMsg()`.
+
+Wiadomości bez sygnałów (`*_END`, `SafeState_Activ`, …) mają tylko metody niezwiązane z sygnałami i służą do wysłania lub rozpoznania samej ramki.
+
+#### func NewMsg
+
+```go
+func NewMsg() *Msg
+```
+
+NewMsg zwraca wiadomość z wyzerowanymi surowymi wartościami sygnałów. Wartość `540deg` w przykładzie wynika z [błędu w DBC](#bugs).
+
+<details>
+<summary>Example</summary>
+
+```go
+fmt.Println(candb.NewDashboard_Control())
+```
+
+Output:
+
+```
+{Absolute_Encoder: 540deg, PRND: P, Mode: Normal}
+```
+
+</details>
+
+#### func (\*Msg) CopyFrom
+
+```go
+func (m *Msg) CopyFrom(o MsgReader) *Msg
+```
+
+CopyFrom kopiuje wszystkie sygnały z `o` do `m` i zwraca `m`. Kopiuje przez `o.MarshalFrame` i `m.UnmarshalFrame`, a ich błędy ignoruje: jeśli `o` jest wadliwą implementacją [MsgReader](#type-msgreader), `m` pozostaje bez zmian.
+
+<details>
+<summary>Example</summary>
+
+```go
+live := candb.NewPedals_JTSN_WORKS().SetAccelPedal(42)
+snapshot := candb.NewPedals_JTSN_WORKS().CopyFrom(live)
+live.SetAccelPedal(0)
+fmt.Println(snapshot.AccelPedal(), live.AccelPedal())
+```
+
+Output:
+
+```
+42 0
+```
+
+</details>
+
+#### func (\*Msg) Descriptor
+
+```go
+func (m *Msg) Descriptor() *descriptor.Message
+```
+
+Descriptor zwraca metadane wiadomości z DBC: nazwę, ID, DLC, nadawcę (`"Vector__XXX"`, gdy go brak), cykl nadawania (0, gdy brak atrybutu `GenMsgCycleTime`) i sygnały. Jest równoważny `Messages().Msg.Message`.
+
+<details>
+<summary>Example</summary>
+
+```go
+d := candb.NewPedals_JTSN_WORKS().Descriptor()
+fmt.Println(d.Name, d.ID, d.Length, d.SenderNode, d.CycleTime)
+```
+
+Output:
+
+```
+Pedals_JTSN_WORKS 65 5 Pedals 100ms
+```
+
+</details>
+
+#### func (\*Msg) Frame
+
+```go
+func (m *Msg) Frame() can.Frame
+```
+
+Frame koduje wiadomość do ramki CAN: ustawia `ID`, `IsExtended` i `Length` według DBC i pakuje bity sygnałów zgodnie z ich kolejnością bajtów.
+
+<details>
+<summary>Example</summary>
+
+```go
+f := candb.NewCharger1_STATIC_OUT().SetCharger1OutputVoltage(400).Frame()
+fmt.Printf("%#x %v %d\n", f.ID, f.IsExtended, f.Length)
+fmt.Println(candb.NewPedals_END().Frame())
+```
+
+Output:
+
+```
+0x18ff50e5 true 8
+05F#
+```
+
+</details>
+
+#### func (\*Msg) MarshalFrame
+
+```go
+func (m *Msg) MarshalFrame() (can.Frame, error)
+```
+
+MarshalFrame działa jak [Frame](#func-msg-frame) i zawsze zwraca błąd `nil`. Istnieje, aby `*Msg` spełniał `can.FrameMarshaler`.
+
+#### func (\*Msg) RawSignal
+
+```go
+func (m *Msg) RawSignal() T
+```
+
+RawSignal zwraca surową wartość sygnału fizycznego dokładnie tak, jak jest zapisana w ramce, bez skalowania i przycinania do `[min, max]`. Jest generowana tylko dla sygnałów fizycznych. Przykład jest przy [Signal](#func-msg-signal).
+
+#### func (\*Msg) Reset
+
+```go
+func (m *Msg) Reset()
+```
+
+Reset zeruje surowe wartości wszystkich sygnałów (`0` lub `false`), co pozwala używać tej samej struktury ponownie bez alokacji. Przy niezerowym offsecie wartość fizyczna po Reset nie musi wynosić 0.
+
+<details>
+<summary>Example</summary>
 
 ```go
 d := candb.NewDashboard_Control().SetPRND(candb.Dashboard_Control_PRND_D)
 d.Reset()
-fmt.Println(d.PRND()) // → P
+fmt.Println(d.PRND())
 ```
 
-### Gettery `(*<Msg>) <Signal>()`
+Output:
 
-Zwracają wartość sygnału. Typ zwracany zależy od rodzaju sygnału — szczegóły w [§5](#5-sygnały-typy-wartości-fizyczne-i-surowe):
+```
+P
+```
+
+</details>
+
+#### func (\*Msg) SetRawSignal
 
 ```go
-p.AccelPedal()   // float64 – wartość fizyczna (sygnał ma zakres 0..100 %)
-p.RawSteering()  // int16   – wartość surowa, tak jak leży w bitach ramki
-d.PRND()         // Dashboard_Control_PRND – typ wyliczeniowy
-s.Node_Execution_Halted() // bool – sygnał 1-bitowy
-s.ErrorCode()    // uint16 – zwykła liczba
+func (m *Msg) SetRawSignal(v T) *Msg
 ```
 
-### Settery `(*<Msg>) Set<Signal>(v) *<Msg>`
+SetRawSignal ustawia surową wartość sygnału fizycznego i zwraca `m`. Wartość spoza zakresu bitowego jest saturowana. Przykład jest przy [SetSignal](#func-msg-setsignal).
 
-Ustawiają sygnał i **zwracają wskaźnik na tę samą wiadomość**, więc można je łańcuchować.
-Wartości spoza zakresu są **przycinane** (saturacja), nigdy nie zwracają błędu.
+#### func (\*Msg) SetSignal
+
+```go
+func (m *Msg) SetSignal(v float64) *Msg // sygnał fizyczny
+func (m *Msg) SetSignal(v T) *Msg       // pozostałe sygnały
+```
+
+SetSignal ustawia sygnał i zwraca `m`, dzięki czemu wywołania można łączyć. Nigdy nie zwraca błędu: wartość fizyczna jest przycinana do `[min, max]`, a surowa saturowana do zakresu bitowego (`SetPRND(9)` zapisze `D`).
+
+Dla sygnału fizycznego wynik `(v - offset) / scale` jest obcinany, a nie zaokrąglany, więc `SetAccVal_TrueVal(0.15)` zapisze raw 2 (0.10 g) zamiast 3. Gdy liczy się precyzja, policz wartość surową samodzielnie i użyj [SetRawSignal](#func-msg-setrawsignal).
+
+<details>
+<summary>Example (Chaining)</summary>
 
 ```go
 msg := candb.NewSafeState_NODE().
-    SetErrorCode(0x1234).
-    SetNode_Execution_Halted(true)
+	SetErrorCode(0x1234).
+	SetNode_Execution_Halted(true)
 fmt.Println(msg)
-// → {ErrorCode: 4660, Reserved: 0, Severity: 0, Node_Execution_Halted: true, Error_Specific_Data: 0}
 ```
 
-### `(*<Msg>) Frame() can.Frame`
+Output:
 
-Koduje wiadomość do ramki CAN. Ustawia `ID`, `IsExtended` i `Length` (DLC) z DBC oraz upakowuje
-bity sygnałów (z uwzględnieniem endianness). Nie może się nie udać.
-
-```go
-f := candb.NewCharger1_STATIC_OUT().SetCharger1OutputVoltage(400).Frame()
-fmt.Println(f.ID, f.IsExtended, f.Length) // → 419385573 true 8   (0x18FF50E5)
+```
+{ErrorCode: 4660, Reserved: 0, Severity: 0, Node_Execution_Halted: true, Error_Specific_Data: 0}
 ```
 
-### `(*<Msg>) MarshalFrame() (can.Frame, error)`
+</details>
 
-To samo co `Frame()`, ale z sygnaturą interfejsu `can.FrameMarshaler`. Błąd zawsze jest `nil`.
-Istnieje po to, żeby wiadomość dało się przekazać do funkcji bibliotecznych, np.
-`socketcan.Transmitter.TransmitMessage(ctx, msg)`.
-
-### `(*<Msg>) UnmarshalFrame(f can.Frame) error`
-
-Dekoduje ramkę do struktury. **Najpierw sprawdza**, czy ramka pasuje do wiadomości, i zwraca
-błąd, jeśli:
-
-| Warunek | Przykładowy błąd |
-|---|---|
-| inne ID | `unmarshal Pedals_JTSN_WORKS: expects ID 65 (got 3E1#00… with ID 993)` |
-| inna długość (DLC) | `unmarshal Pedals_JTSN_WORKS: expects length 5 (got 041#0A002A with length 3)` |
-| ramka RTR (remote) | `… expects non-remote frame …` |
-| ramka standardowa zamiast rozszerzonej (lub odwrotnie) | `… expects extended ID …` |
-
-```go
-var p candb.Pedals_JTSN_WORKS
-if err := p.UnmarshalFrame(frame); err != nil {
-    log.Printf("odrzucona ramka: %v", err)
-    return
-}
-```
-
-Przy błędzie struktura pozostaje niezmieniona.
-
-### `(*<Msg>) CopyFrom(o <Msg>Reader) *<Msg>`
-
-Kopiuje wszystkie sygnały z innej wiadomości tego samego typu (dowolnej implementacji
-`<Msg>Reader`). Wewnętrznie: `o.MarshalFrame()` → `m.UnmarshalFrame(...)`. Zwraca `m` do łańcuchowania.
-
-```go
-snapshot := candb.NewPedals_JTSN_WORKS().CopyFrom(live)
-```
-
-### `(*<Msg>) Descriptor() *descriptor.Message`
-
-Zwraca metadane wiadomości z DBC (nazwa, ID, DLC, nadawca, cykl, lista sygnałów). Opis
-pól w [§9](#9-deskryptory-messages-nodes-database).
-
-```go
-desc := msg.Descriptor()
-fmt.Println(desc.Name, desc.ID, desc.CycleTime, desc.SenderNode)
-// → Pedals_JTSN_WORKS 65 100ms Pedals
-```
-
-### `(*<Msg>) String() string`
-
-Czytelna reprezentacja: nazwy sygnałów, wartości fizyczne z jednostkami, nazwy enumów.
-Implementuje `fmt.Stringer`, więc działa z `fmt.Println`, `%v`, `log.Println`.
-
-```go
-fmt.Println(candb.NewDashboard_Control().SetPRND(candb.Dashboard_Control_PRND_D))
-// → {Absolute_Encoder: 540deg, PRND: D, Mode: Normal}
-```
-
-### Wiadomości bez sygnałów
-
-Wiadomości typu `*_END`, `SafeState_Activ` itp. nie mają sygnałów. Generowane są dla nich te
-same metody (oprócz getterów/setterów); służą do wysłania/rozpoznania samej ramki o danym ID.
-
-```go
-fmt.Println(candb.NewSafeState_Activ().Frame()) // → 001#0000000000000000
-fmt.Println(candb.NewPedals_END().Frame())      // → 05F#   (DLC 0 w DBC)
-```
-
----
-
-## 5. Sygnały: typy, wartości fizyczne i surowe
-
-### Jaki typ Go dostaje sygnał?
-
-Generator wybiera typ **surowej** wartości na podstawie definicji sygnału w DBC:
-
-| Sygnał w DBC | Typ surowy |
-|---|---|
-| ma tabelę wartości `VAL_` | własny typ `<Msg>_<Signal>` (patrz [§6](#6-typy-wyliczeniowe-sygnałów-msg_signal)) |
-| długość 1 bit | `bool` |
-| ≤ 8 bitów | `uint8` / `int8` (ze znakiem: `@1-`) |
-| ≤ 16 bitów | `uint16` / `int16` |
-| ≤ 32 bity | `uint32` / `int32` |
-| ≤ 64 bity | `uint64` / `int64` |
-
-### Sygnały „proste” — jedna para metod
-
-Gdy sygnał nie ma skali, offsetu ani zawężonego zakresu, generowana jest tylko para:
-
-```go
-X() T          // np. ErrorCode() uint16
-SetX(T) *<Msg> // np. SetErrorCode(uint16)
-```
-
-### Sygnały „fizyczne” — dwie pary metod
-
-Gdy sygnał ma **skalę ≠ 1**, **offset ≠ 0** lub **zakres `[min|max]` węższy niż wynika z liczby bitów**,
-generator tworzy dwie pary:
-
-```go
-X() float64            // wartość fizyczna:  raw * scale + offset, przycięta do [min, max]
-SetX(float64) *<Msg>   // odwrotnie:         (clamp(v, min, max) - offset) / scale → raw
-RawX() T               // wartość surowa z ramki
-SetRawX(T) *<Msg>      // ustawienie surowej wartości (saturacja do zakresu bitowego)
-```
-
-Przykład — `Pedals_JTSN_WORKS.Steering`: `int16`, skala `0.1`, zakres `[-100|100]`, jednostka `mm`:
-
-```go
-p := candb.NewPedals_JTSN_WORKS().SetSteering(-12.3)
-p.Steering()    // → -12.3   (float64, mm)
-p.RawSteering() // → -123    (int16, to co leży w ramce)
-```
-
-Przykład — `SafeState_AccVal.AccVal_TrueVal`: `uint8`, skala `0.05`, zakres `[0|12]`, jednostka `g`:
+<details>
+<summary>Example (Physical)</summary>
 
 ```go
 a := candb.NewSafeState_AccVal()
-a.SetAccVal_TrueVal(10)  // raw 200, fizycznie 10
-a.SetAccVal_TrueVal(20)  // przycięte do max: raw 240, fizycznie 12
-a.SetAccVal_TrueVal(-1)  // przycięte do min: raw 0,   fizycznie 0
-a.SetRawAccVal_TrueVal(250)
-a.AccVal_TrueVal()       // → 12  (getter też przycina do [min, max]!)
-a.RawAccVal_TrueVal()    // → 250
+for _, v := range []float64{10, 20, -1, 0.15} {
+	a.SetAccVal_TrueVal(v)
+	fmt.Println(v, "→", a.RawAccVal_TrueVal(), a.AccVal_TrueVal())
+}
+
+// Zaokrąglanie zamiast obcinania:
+sig := candb.Messages().SafeState_AccVal.AccVal_TrueVal
+a.SetRawAccVal_TrueVal(uint8(math.Round((0.15 - sig.Offset) / sig.Scale)))
+fmt.Println(a.RawAccVal_TrueVal())
 ```
 
-Jeśli potrzebujesz zobaczyć wartość dokładnie tak, jak przyszła z busa (np. do diagnostyki
-czujnika, który wysyła wartość spoza zakresu), używaj `RawX()`.
+Output:
 
-Które sygnały są „fizyczne”, a które „proste”, widać w [katalogu](#14-załącznik-katalog-wiadomości)
-(oznaczenie `float64 / Raw …`).
+```
+10 → 200 10
+20 → 240 12
+-1 → 0 0
+0.15 → 2 0.1
+3
+```
 
----
+</details>
 
-## 6. Typy wyliczeniowe sygnałów (`<Msg>_<Signal>`)
-
-Sygnał, który w DBC ma tabelę wartości (`VAL_`), dostaje własny typ oparty o typ surowy
-(`uint8` lub `bool`), zestaw stałych i metodę `String()`.
-
-### Enum liczbowy
+#### func (\*Msg) Signal
 
 ```go
-// Wygenerowane (skrót):
-type Dashboard_Control_PRND uint8
-const (
-    Dashboard_Control_PRND_P Dashboard_Control_PRND = 0
-    Dashboard_Control_PRND_R Dashboard_Control_PRND = 1
-    Dashboard_Control_PRND_N Dashboard_Control_PRND = 2
-    Dashboard_Control_PRND_D Dashboard_Control_PRND = 3
-)
-func (v Dashboard_Control_PRND) String() string
+func (m *Msg) Signal() float64 // sygnał fizyczny
+func (m *Msg) Signal() T       // pozostałe sygnały
 ```
 
-Użycie:
+Signal zwraca wartość sygnału. Dla sygnału fizycznego jest to `raw × scale + offset` przycięte do `[min, max]`, więc wartość spoza zakresu wysłana przez węzeł wygląda na skrajną. Prawdziwą wartość zwraca [RawSignal](#func-msg-rawsignal).
+
+<details>
+<summary>Example</summary>
+
+```go
+p := candb.NewPedals_JTSN_WORKS().SetSteering(-12.3)
+fmt.Println(p.Steering(), p.RawSteering())
+
+a := candb.NewSafeState_AccVal().SetRawAccVal_TrueVal(250) // poza [0, 12] g
+fmt.Println(a.AccVal_TrueVal(), a.RawAccVal_TrueVal())
+```
+
+Output:
+
+```
+-12.3 -123
+12 250
+```
+
+</details>
+
+#### func (\*Msg) String
+
+```go
+func (m *Msg) String() string
+```
+
+String zwraca czytelną postać wiadomości: nazwy sygnałów, wartości fizyczne z jednostkami i nazwy wartości enumów.
+
+<details>
+<summary>Example</summary>
+
+```go
+fmt.Println(candb.NewPedals_JTSN_WORKS().SetAccelPedal(42).SetSteering(-12.3))
+```
+
+Output:
+
+```
+{BrakesLinear: 0%, BrakesHall: 0%, AccelPedal: 42%, Steering: -12.3mm}
+```
+
+</details>
+
+#### func (\*Msg) UnmarshalFrame
+
+```go
+func (m *Msg) UnmarshalFrame(f can.Frame) error
+```
+
+UnmarshalFrame dekoduje ramkę do `m`. Zwraca błąd i pozostawia `m` bez zmian, gdy ramka ma inne ID, inną długość niż DLC z DBC, jest ramką RTR albo ma inny format ID (standardowy lub rozszerzony). Kontrola DLC jest ścisła: ramka krótsza lub dłuższa niż w DBC jest odrzucana.
+
+<details>
+<summary>Example</summary>
+
+```go
+var p candb.Pedals_JTSN_WORKS
+bad := []can.Frame{
+	candb.NewDashboard_Control().Frame(),
+	{ID: 0x41, Length: 3},
+	{ID: 0x41, Length: 5, IsRemote: true},
+	{ID: 0x41, Length: 5, IsExtended: true},
+}
+for _, f := range bad {
+	fmt.Println(p.UnmarshalFrame(f))
+}
+```
+
+Output:
+
+```
+unmarshal Pedals_JTSN_WORKS: expects ID 65 (got 3E1#0000000000000000 with ID 993)
+unmarshal Pedals_JTSN_WORKS: expects length 5 (got 041#000000 with length 3)
+unmarshal Pedals_JTSN_WORKS: expects non-remote frame (got remote frame 041#R5)
+unmarshal Pedals_JTSN_WORKS: expects standard ID (got 00000041#0000000000 with extended ID)
+```
+
+</details>
+
+### type MsgDescriptor
+
+```go
+type MsgDescriptor struct {
+	*descriptor.Message
+	Signal *descriptor.Signal // jedno pole dla każdego sygnału
+}
+```
+
+MsgDescriptor opisuje wiadomość i jej sygnały i jest dostępny jako `Messages().Msg`. Pola osadzonego [descriptor.Message](https://pkg.go.dev/go.einride.tech/can@v0.17.0/pkg/descriptor#Message) (`Name`, `ID`, `Length`, `CycleTime`, …) są dostępne bezpośrednio. [descriptor.Signal](https://pkg.go.dev/go.einride.tech/can@v0.17.0/pkg/descriptor#Signal) zawiera układ bitów (`Start`, `Length`, `IsBigEndian`, `IsSigned`), przeliczenie (`Scale`, `Offset`, `Min`, `Max`, `Unit`), komentarz `CM_` (`Description`) i tabelę `VAL_` (`ValueDescriptions`).
+
+<details>
+<summary>Example</summary>
+
+```go
+st := candb.Messages().Pedals_JTSN_WORKS.Steering
+fmt.Println(st.Start, st.Length, st.IsSigned, st.IsBigEndian)
+fmt.Println(st.Scale, st.Offset, st.Min, st.Max, st.Unit)
+```
+
+Output:
+
+```
+24 16 true false
+0.1 0 -100 100 mm
+```
+
+</details>
+
+### type MsgReader
+
+```go
+type MsgReader interface {
+	can.FrameMarshaler
+	Signal() float64 // T dla sygnałów niefizycznych
+	RawSignal() T    // tylko sygnały fizyczne
+	// ... dla każdego sygnału
+}
+```
+
+MsgReader daje dostęp tylko do odczytu. Używaj go w parametrach funkcji, które nie modyfikują wiadomości, i do podstawiania własnych implementacji w testach.
+
+<details>
+<summary>Example</summary>
+
+```go
+func pedalSum(r candb.Pedals_JTSN_WORKSReader) float64 {
+	return r.BrakesLinear() + r.AccelPedal()
+}
+
+// ...
+fmt.Println(pedalSum(candb.NewPedals_JTSN_WORKS().SetAccelPedal(30).SetBrakesLinear(5)))
+```
+
+Output:
+
+```
+35
+```
+
+</details>
+
+### type MsgWriter
+
+```go
+type MsgWriter interface {
+	CopyFrom(MsgReader) *Msg
+	SetSignal(float64) *Msg // T dla sygnałów niefizycznych
+	SetRawSignal(T) *Msg    // tylko sygnały fizyczne
+	// ... dla każdego sygnału
+}
+```
+
+MsgWriter daje dostęp tylko do zapisu. Settery zwracają konkretny typ `*Msg`, a nie interfejs.
+
+<details>
+<summary>Example</summary>
+
+```go
+func setGear(w candb.Dashboard_ControlWriter, g candb.Dashboard_Control_PRND) {
+	w.SetPRND(g)
+}
+
+// ...
+d := candb.NewDashboard_Control()
+setGear(d, candb.Dashboard_Control_PRND_R)
+fmt.Println(d.PRND())
+```
+
+Output:
+
+```
+R
+```
+
+</details>
+
+### type Msg_Signal
+
+```go
+type Msg_Signal uint8 // bool dla sygnałów 1-bitowych
+
+const (
+	Msg_Signal_Name Msg_Signal = value
+	// ... dla każdej pozycji tabeli VAL_
+)
+```
+
+Msg_Signal to typ wyliczeniowy sygnału, który ma w DBC tabelę `VAL_`. Wartości spoza tabeli są dozwolone (węzeł może wysłać wartość nieopisaną w DBC).
+
+Gdy sygnał z tabelą jest jednocześnie fizyczny (`CoolingCabinManual.FanManual`, `RCD_STATIC_Charger{1,2,3}Comms.Control`), typu Msg_Signal używają [RawSignal](#func-msg-rawsignal) i [SetRawSignal](#func-msg-setrawsignal), a [Signal](#func-msg-signal) zwraca `float64`.
+
+<details>
+<summary>Example</summary>
 
 ```go
 d := candb.NewDashboard_Control().SetPRND(candb.Dashboard_Control_PRND_D)
-
 switch d.PRND() {
 case candb.Dashboard_Control_PRND_D:
-    // jazda do przodu
+	fmt.Println("jazda do przodu")
 case candb.Dashboard_Control_PRND_R:
-    // wsteczny
+	fmt.Println("wsteczny")
 }
-
-fmt.Println(d.PRND())        // → D
-fmt.Println(uint8(d.PRND())) // → 3
+fmt.Println(d.PRND(), uint8(d.PRND()))
+fmt.Println(candb.Dashboard_Control_PRND(9))
+fmt.Println(d.SetPRND(9).PRND())
 ```
 
-Wartości spoza tabeli są dozwolone (np. gdy węzeł wyśle coś nieopisanego) — `String()` zwraca
-wtedy postać `Typ(liczba)`:
+Output:
 
-```go
-fmt.Println(candb.Dashboard_Control_PRND(9)) // → Dashboard_Control_PRND(9)
+```
+jazda do przodu
+D 3
+Dashboard_Control_PRND(9)
+D
 ```
 
-Ale setter przycina do zakresu bitowego — `PRND` ma 2 bity, więc `SetPRND(9)` zapisze `3` (`D`).
+</details>
 
-### Enum logiczny (sygnał 1-bitowy)
-
-```go
-type Dashboard_Control_Mode bool
-const (
-    Dashboard_Control_Mode_Normal  Dashboard_Control_Mode = false
-    Dashboard_Control_Mode_Special Dashboard_Control_Mode = true
-)
-```
+<details>
+<summary>Example (Bool)</summary>
 
 ```go
 l := candb.NewLightsFR_Status().Setheadlights(candb.LightsFR_Status_headlights_On)
-if l.Headlights() == candb.LightsFR_Status_headlights_On { /* ... */ }
-if bool(l.Headlights()) { /* to samo */ }
+fmt.Println(l.Headlights(), bool(l.Headlights()))
 ```
 
-### Enum na sygnale fizycznym
+Output:
 
-Gdy sygnał z tabelą wartości jest jednocześnie „fizyczny” (np. ma zawężony zakres), enum trafia
-do metod `Raw*`, a zwykły getter zwraca `float64`:
+```
+On true
+```
+
+</details>
+
+<details>
+<summary>Example (Physical)</summary>
 
 ```go
-// CoolingCabinManual.FanManual: zakres [0|100], wartości OFF=0, HALF=30, MORE_HALF=70, FULL=100
 c := candb.NewCoolingCabinManual().SetRawFanManual(candb.CoolingCabinManual_FanManual_HALF)
-c.FanManual()    // → 30   (float64)
-c.RawFanManual() // → HALF (CoolingCabinManual_FanManual)
-
+fmt.Println(c.FanManual(), c.RawFanManual())
 c.SetFanManual(55)
-c.RawFanManual() // → CoolingCabinManual_FanManual(55) – wartość spoza tabeli, ale poprawna
+fmt.Println(c.FanManual(), c.RawFanManual())
+fmt.Println(candb.CoolingCabinManual_FanManual_MOREHALF)
 ```
 
-Tak samo działają `RCD_STATIC_Charger{1,2,3}Comms.Control`.
+Output:
 
----
-
-## 7. Interfejsy `<Msg>Reader` i `<Msg>Writer`
-
-Dla każdej wiadomości generowane są dwa interfejsy, które `*<Msg>` implementuje:
-
-```go
-type Pedals_JTSN_WORKSReader interface {
-    can.FrameMarshaler          // MarshalFrame() (can.Frame, error)
-    AccelPedal() float64
-    RawAccelPedal() uint8
-    // … wszystkie gettery
-}
-
-type Pedals_JTSN_WORKSWriter interface {
-    CopyFrom(Pedals_JTSN_WORKSReader) *Pedals_JTSN_WORKS
-    SetAccelPedal(float64) *Pedals_JTSN_WORKS
-    SetRawAccelPedal(uint8) *Pedals_JTSN_WORKS
-    // … wszystkie settery
-}
+```
+30 HALF
+55 CoolingCabinManual_FanManual(55)
+MORE_HALF
 ```
 
-Po co: żeby funkcje deklarowały, czy wiadomość tylko czytają, czy ją modyfikują, i żeby
-dało się podstawić własną implementację w testach.
+</details>
+
+#### func (Msg_Signal) String
 
 ```go
-type PedalState struct{ Accel, Steering float64 }
+func (v Msg_Signal) String() string
+```
 
-// Funkcja, która tylko czyta – nie może przypadkiem zmienić wiadomości
-func pedalState(r candb.Pedals_JTSN_WORKSReader) PedalState {
-    return PedalState{Accel: r.AccelPedal(), Steering: r.Steering()}
-}
+String zwraca opis wartości z DBC (np. `"MORE_HALF"`), a dla wartości spoza tabeli `Msg_Signal(n)`.
 
-// Funkcja, która tylko wypełnia
-func fillDashboard(w candb.Dashboard_ControlWriter, gear candb.Dashboard_Control_PRND) {
-    w.SetPRND(gear)
+### type NodesDescriptor
+
+```go
+type NodesDescriptor struct {
+	BMSMaster *descriptor.Node
+	Charger1  *descriptor.Node
+	// ... jedno pole dla każdego węzła
 }
 ```
 
-Uwaga: settery w `Writer` zwracają konkretny typ `*<Msg>`, nie interfejs.
+NodesDescriptor zawiera węzły z sekcji `BU_` jako [descriptor.Node](https://pkg.go.dev/go.einride.tech/can@v0.17.0/pkg/descriptor#Node) (`Name`, `Description`). Pakiet nie generuje dla węzłów żadnej logiki. Węzeł może wystąpić w linii `BU_:` tylko raz: duplikat tworzy zduplikowane pole i pakiet przestaje się kompilować.
 
----
+## Bugs
 
-## 8. Interfejsy z biblioteki einride
+- ☞ `Dashboard_Control.Absolute_Encoder` zawsze zwraca 540. DBC definiuje offset `+540` i zakres `[-540|540]`, więc najmniejsza możliwa wartość fizyczna to 540, a przycięcie do `max` daje 540 dla każdej wartości surowej. Offset powinien najpewniej wynosić `-540`. Do czasu poprawki używaj `RawAbsolute_Encoder`. Komentarz `CM_` tego sygnału opisuje „validity flag” i nie pasuje do sygnału.
 
-Każda `*<Msg>` spełnia interfejsy z biblioteki, dzięki czemu można je traktować jednolicie:
+  <details>
+  <summary>Example</summary>
 
-| Interfejs | Pakiet | Metody | Do czego |
-|---|---|---|---|
-| `can.FrameMarshaler` | `go.einride.tech/can` | `MarshalFrame()` | wysyłanie przez `socketcan.Transmitter` |
-| `can.FrameUnmarshaler` | `go.einride.tech/can` | `UnmarshalFrame(f)` | dekodowanie |
-| `can.Message` | `go.einride.tech/can` | oba powyższe | |
-| `generated.Message` | `go.einride.tech/can/pkg/generated` | `can.Message` + `String()`, `Descriptor()`, `Reset()`, `Frame()` | wspólny typ wszystkich wygenerowanych wiadomości |
+  ```go
+  d := candb.NewDashboard_Control().SetRawAbsolute_Encoder(1000)
+  fmt.Println(d.Absolute_Encoder(), d.RawAbsolute_Encoder())
+  ```
 
-`generated.Message` to typ zwracany przez `Messages().UnmarshalFrame(...)`. Pozwala pisać kod
-działający dla dowolnej wiadomości:
+  Output:
+
+  ```
+  540 1000
+  ```
+
+  </details>
+
+- ☞ `SensorRL_Suspension` ma jednostkę `m/s`, a pozostałe `Sensor*_Suspension` mają `mm`.
+- ☞ `SensorFL_END` ma ID `0x675`, a według wzorca pozostałych `*_END` powinno to być prawdopodobnie `0x67F`.
+- ☞ Literówki z DBC przechodzą do API: `Erro_Code` (`SensorFL_NODE`, `SensorRR_NODE`), `Error_Sprecific_Data` (`RCD_STATIC_NODE`, `SensorRL_NODE`), `*MotorThrottleComand`, `Charger*StaringState`. Kod błędu w wiadomościach `*_NODE` nazywa się raz `Error_Code`, a raz `ErrorCode` (`SafeState_NODE`, `Cooling*_NODE`).
+
+## Katalog wiadomości
+
+Wiadomości w kolejności ID. Nagłówek podaje ID, format ID (`std` lub `ext`), DLC, nadawcę i cykl z DBC. Komentarz nad sygnałem podaje bity `start|długość` (`BE` oznacza big-endian), przeliczenie na wartość fizyczną, zakres i jednostkę (gdy różnią się od domyślnych) oraz pierwszą linię komentarza `CM_`. Pominięto metody wspólne dla wszystkich wiadomości (`Reset`, `CopyFrom`, `Descriptor`, `String`, `Frame`, `MarshalFrame`, `UnmarshalFrame`) i konstruktor `NewMsg`.
+
+<details>
+<summary><code>Pedals_STATIC_EnginesNMT</code> · 0x000 · std · DLC 2 · Pedals</summary>
 
 ```go
-func logAny(m generated.Message) {
-    d := m.Descriptor()
-    log.Printf("[%s 0x%X od %s] %v", d.Name, d.ID, d.SenderNode, m)
-}
+// NMT_Command: bity 0|8
+// 0x01 - Go To Operational 0x02 - Go To Stopped 0x80 - Go To Pre-Operational 0x81 - Reset Node
+func (m *Pedals_STATIC_EnginesNMT) NMT_Command() uint8
+func (m *Pedals_STATIC_EnginesNMT) SetNMT_Command(v uint8) *Pedals_STATIC_EnginesNMT
+
+// NodeID: bity 8|8
+// Targed NodeID (if send zero, all CANOpen devices will react)
+func (m *Pedals_STATIC_EnginesNMT) NodeID() uint8
+func (m *Pedals_STATIC_EnginesNMT) SetNodeID(v uint8) *Pedals_STATIC_EnginesNMT
 ```
 
----
+</details>
 
-## 9. Deskryptory: `Messages()`, `Nodes()`, `Database()`
+<details>
+<summary><code>SafeState_Activ</code> · 0x001 · std · DLC 8</summary>
 
-Deskryptory to **dane** opisujące DBC (wczytane w czasie kompilacji — plik `.dbc` nie jest
-potrzebny w runtime). Są współdzielone globalnie; **nie modyfikuj ich**.
+Brak sygnałów — tylko metody wspólne.
 
-### `Messages() *MessagesDescriptor`
+</details>
 
-Struktura z polem dla każdej wiadomości:
+<details>
+<summary><code>SafeState_AccVal</code> · 0x002 · std · DLC 8 · SafeState · co 10s</summary>
 
 ```go
-type MessagesDescriptor struct {
-    Pedals_STATIC_EnginesNMT *Pedals_STATIC_EnginesNMTDescriptor
-    SafeState_Activ          *SafeState_ActivDescriptor
-    // … 117 pól
-}
+// AccVal_TrueVal: bity 0|8, fiz = raw×0.05+0, zakres [0, 12], g
+// .05g/byte offset:0 e.g. 200, its corresponding 10g
+func (m *SafeState_AccVal) AccVal_TrueVal() float64
+func (m *SafeState_AccVal) SetAccVal_TrueVal(v float64) *SafeState_AccVal
+func (m *SafeState_AccVal) RawAccVal_TrueVal() uint8
+func (m *SafeState_AccVal) SetRawAccVal_TrueVal(v uint8) *SafeState_AccVal
 ```
 
-#### `(*MessagesDescriptor) UnmarshalFrame(f can.Frame) (generated.Message, error)`
+</details>
 
-Główny dekoder dla bridge'a: na podstawie `f.ID` wybiera typ wiadomości, dekoduje ramkę i zwraca
-wskaźnik na nową strukturę (np. `*Pedals_JTSN_WORKS`) jako `generated.Message`. Konkretny typ
-wyciąga się przez type switch.
+<details>
+<summary><code>SafeState_NODE</code> · 0x003 · std · DLC 8 · SafeState · co 5s</summary>
 
 ```go
-m, err := candb.Messages().UnmarshalFrame(frame)
-if err != nil {
-    // nieznane ID:  "unmarshal CAN_DB frame: ID not in database: 2047"
-    // złe DLC itp.: "unmarshal CAN_DB frame: unmarshal X: expects length …"
-    return
-}
-switch m := m.(type) {
-case *candb.Pedals_JTSN_WORKS:
-    handlePedals(m)
-case *candb.Dashboard_Control:
-    handleDashboard(m)
-default:
-    log.Println("nieobsługiwana:", m.Descriptor().Name)
-}
+// ErrorCode: bity 0|16
+// Error Code
+func (m *SafeState_NODE) ErrorCode() uint16
+func (m *SafeState_NODE) SetErrorCode(v uint16) *SafeState_NODE
+
+// Reserved: bity 16|4
+func (m *SafeState_NODE) Reserved() uint8
+func (m *SafeState_NODE) SetReserved(v uint8) *SafeState_NODE
+
+// Severity: bity 20|3
+func (m *SafeState_NODE) Severity() uint8
+func (m *SafeState_NODE) SetSeverity(v uint8) *SafeState_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *SafeState_NODE) Node_Execution_Halted() bool
+func (m *SafeState_NODE) SetNode_Execution_Halted(v bool) *SafeState_NODE
+
+// Error_Specific_Data: bity 24|40
+func (m *SafeState_NODE) Error_Specific_Data() uint64
+func (m *SafeState_NODE) SetError_Specific_Data(v uint64) *SafeState_NODE
 ```
 
-Każde wywołanie alokuje nową strukturę. Jeśli to problem przy dużym ruchu, rozpoznaj ID samodzielnie
-(np. przez `Messages().X.ID`) i dekoduj do własnej, ponownie używanej struktury `X.UnmarshalFrame`.
+</details>
 
-#### `(*MessagesDescriptor) Database() *descriptor.Database`
-
-Zwraca całą bazę DBC. Przydaje się do iteracji po wszystkich wiadomościach albo wyszukiwania
-„po nazwie/ID” w runtime (np. przy generycznym mapowaniu na MQTT/protobuf).
+<details>
+<summary><code>CoolingCabinManual</code> · 0x00D · std · DLC 8</summary>
 
 ```go
-db := candb.Messages().Database()
-db.Name()                    // → "CAN_DB"
-len(db.Messages)             // → 117
-len(db.Nodes)                // → 30
-
-dm, ok := db.Message(0x41)               // *descriptor.Message po ID
-sig, ok := db.Signal(0x41, "Steering")   // *descriptor.Signal po ID i nazwie
-node, ok := db.Node("Pedals")            // *descriptor.Node po nazwie
-
-// Odczyt sygnału bez znajomości typu wygenerowanego (dynamicznie):
-sig.UnmarshalPhysical(frame.Data) // → -12.3
-```
-
-### `<Msg>Descriptor` — deskryptor pojedynczej wiadomości
-
-```go
-type Pedals_JTSN_WORKSDescriptor struct {
-    *descriptor.Message            // osadzone – pola Message dostępne bezpośrednio
-    BrakesLinear *descriptor.Signal
-    BrakesHall   *descriptor.Signal
-    AccelPedal   *descriptor.Signal
-    Steering     *descriptor.Signal
-}
+// FanManual: bity 0|8, zakres [0, 100]
+func (m *CoolingCabinManual) FanManual() float64
+func (m *CoolingCabinManual) SetFanManual(v float64) *CoolingCabinManual
+func (m *CoolingCabinManual) RawFanManual() CoolingCabinManual_FanManual
+func (m *CoolingCabinManual) SetRawFanManual(v CoolingCabinManual_FanManual) *CoolingCabinManual
 ```
 
 ```go
-md := candb.Messages().Pedals_JTSN_WORKS
-md.ID         // → 65 (0x41)
-md.Name       // → "Pedals_JTSN_WORKS"
-md.Length     // → 5   (DLC)
-md.IsExtended // → false
-md.SenderNode // → "Pedals"
-md.CycleTime  // → 100ms (z atrybutu GenMsgCycleTime; 0 gdy brak)
+type CoolingCabinManual_FanManual uint8
 
-st := md.Steering
-st.Start, st.Length       // → 24 16   (bit startowy, długość w bitach)
-st.Scale, st.Offset       // → 0.1 0
-st.Min, st.Max, st.Unit   // → -100 100 "mm"
-st.IsSigned, st.IsBigEndian
-st.Description            // komentarz CM_ SG_ z DBC
-st.ValueDescriptions      // tabela VAL_ (nil gdy brak)
-st.ReceiverNodes          // odbiorcy z DBC
-```
-
-Najważniejsze pola i metody `descriptor.Message` / `descriptor.Signal`:
-
-| `descriptor.Message` | Znaczenie |
-|---|---|
-| `Name`, `ID`, `IsExtended`, `Length` | identyfikacja ramki |
-| `SenderNode` | nadawca (`"Vector__XXX"` = brak w DBC) |
-| `CycleTime`, `DelayTime`, `SendType` | atrybuty czasowe z DBC |
-| `Description` | komentarz `CM_ BO_` |
-| `Signals` | lista `*descriptor.Signal` |
-
-| `descriptor.Signal` | Znaczenie |
-|---|---|
-| `ToPhysical(raw)`, `FromPhysical(phys)` | przeliczenia raw ↔ fizyczna (z przycięciem) |
-| `UnmarshalPhysical(data)`, `UnmarshalUnsigned/Signed/Bool(data)` | odczyt z surowych bajtów |
-| `MarshalUnsigned/Signed/Bool(&data, v)` | zapis do surowych bajtów |
-| `ValueDescription(v)` | nazwa wartości z tabeli `VAL_` |
-| `MaxUnsigned()`, `MinSigned()`, `MaxSigned()` | zakres bitowy |
-
-### `Nodes() *NodesDescriptor`
-
-Lista węzłów z sekcji `BU_` jako `*descriptor.Node` (pola `Name`, `Description`).
-Pakiet nie generuje dla nich żadnej logiki (patrz [§10](#10-czego-pakiet-nie-generuje)).
-
-```go
-candb.Nodes().Pedals.Name // → "Pedals"
-```
-
----
-
-## 10. Czego pakiet NIE generuje
-
-- **Kodu węzłów** (`<Node>_Node` z `Tx()`, `Rx()`, `Run(ctx)`, okresowym nadawaniem przez
-  `canrunner`). `cantool` generuje go tylko wtedy, gdy w DBC choć jedna wiadomość ma atrybut
-  `GenMsgSendType`. W `CAN_DB.dbc` go nie ma, więc importy `canrunner`, `socketcan`, `candebug`
-  w pliku są martwe (zostawione jako `_ = …`). Okresowe nadawanie trzeba zrobić samodzielnie
-  (np. `time.Ticker` + `Transmitter.TransmitMessage`), korzystając z `Descriptor().CycleTime`.
-- **Obsługi multipleksacji** — w obecnym DBC nie ma sygnałów multipleksowanych.
-- **Sygnałów zmiennoprzecinkowych IEEE** (`float32`) — w DBC ich nie ma.
-- **Synchronizacji** — struktury wiadomości nie są bezpieczne wątkowo. Przy współdzieleniu między
-  goroutine'ami trzeba je chronić mutexem albo kopiować (`CopyFrom`).
-- **Wartości startowych** (`GenSigStartValue`) — `Reset()` zawsze zeruje surowe wartości.
-
----
-
-## 11. Przykład end-to-end: SocketCAN
-
-Odbiór wszystkich ramek z `vcan0`, dekodowanie, wysłanie jednej wiadomości i podgląd ostatnich
-wartości przez HTTP (`candebug`):
-
-```go
-package main
-
-import (
-    "context"
-    "log"
-    "net/http"
-    "sync"
-
-    "go.einride.tech/can/pkg/candebug"
-    "go.einride.tech/can/pkg/generated"
-    "go.einride.tech/can/pkg/socketcan"
-
-    candb "can-bridge/generated"
+const (
+	CoolingCabinManual_FanManual_OFF      CoolingCabinManual_FanManual = 0
+	CoolingCabinManual_FanManual_HALF     CoolingCabinManual_FanManual = 30
+	CoolingCabinManual_FanManual_MOREHALF CoolingCabinManual_FanManual = 70 // "MORE_HALF"
+	CoolingCabinManual_FanManual_FULL     CoolingCabinManual_FanManual = 100
 )
-
-func main() {
-    ctx := context.Background()
-
-    conn, err := socketcan.DialContext(ctx, "can", "vcan0")
-    if err != nil {
-        log.Fatal(err)
-    }
-    defer conn.Close()
-
-    // Nadawanie: każda wygenerowana wiadomość jest can.Message
-    tx := socketcan.NewTransmitter(conn)
-    msg := candb.NewDashboard_Control().
-        SetPRND(candb.Dashboard_Control_PRND_D).
-        SetMode(candb.Dashboard_Control_Mode_Normal)
-    if err := tx.TransmitMessage(ctx, msg); err != nil {
-        log.Fatal(err)
-    }
-
-    // Podgląd ostatnich wartości: http://localhost:8080/can
-    var mu sync.Mutex
-    last := map[uint32]generated.Message{}
-    http.HandleFunc("/can", func(w http.ResponseWriter, r *http.Request) {
-        mu.Lock()
-        defer mu.Unlock()
-        msgs := make([]generated.Message, 0, len(last))
-        for _, m := range last {
-            msgs = append(msgs, m)
-        }
-        candebug.ServeMessagesHTTP(w, r, msgs)
-    })
-    go func() { log.Println(http.ListenAndServe(":8080", nil)) }()
-
-    // Odbiór
-    rx := socketcan.NewReceiver(conn)
-    for rx.Receive() {
-        m, err := candb.Messages().UnmarshalFrame(rx.Frame())
-        if err != nil {
-            continue // ramka spoza DBC albo z innym DLC
-        }
-        mu.Lock()
-        last[m.Descriptor().ID] = m
-        mu.Unlock()
-
-        switch m := m.(type) {
-        case *candb.Pedals_JTSN_WORKS:
-            log.Printf("gaz: %.0f%%, skręt: %.1f mm", m.AccelPedal(), m.Steering())
-        case *candb.BMSMaster_MasterVoltCurrTemp:
-            log.Printf("pakiet: %.2f V", m.BMSMaster_MasterBatteryVoltage())
-        default:
-            log.Println(m.Descriptor().Name, m)
-        }
-    }
-    if err := rx.Err(); err != nil {
-        log.Fatal(err)
-    }
-}
 ```
 
-Do testów bez sprzętu: `sudo ip link add dev vcan0 type vcan && sudo ip link set up vcan0`,
-a ramki można wstrzykiwać przez `cansend vcan0 041#00002A85FF`.
+</details>
 
----
+<details>
+<summary><code>SafeState_SyncTick</code> · 0x01E · std · DLC 8 · SafeState · co 10s</summary>
 
-## 12. Pułapki
+```go
+// SyncTick: bity 0|32, ms
+func (m *SafeState_SyncTick) SyncTick() uint32
+func (m *SafeState_SyncTick) SetSyncTick(v uint32) *SafeState_SyncTick
+```
 
-1. **`SetX(float64)` obcina, a nie zaokrągla.** Wynik dzielenia przez skalę jest rzutowany na
-   liczbę całkowitą, a błędy zmiennoprzecinkowe robią resztę:
+</details>
 
-   ```go
-   a.SetAccVal_TrueVal(0.15) // skala 0.05 → raw 2 (fizycznie 0.10), a nie 3!
-   a.SetAccVal_TrueVal(0.3)  // → raw 5 (0.25), a nie 6
-   p.SetAccelPedal(42.5)     // skala 1 → raw 42
-   ```
+<details>
+<summary><code>SafeState_END</code> · 0x01F · std · DLC 8 · SafeState</summary>
 
-   Gdy precyzja ma znaczenie, licz raw samodzielnie:
+Brak sygnałów — tylko metody wspólne.
 
-   ```go
-   sig := candb.Messages().SafeState_AccVal.AccVal_TrueVal
-   a.SetRawAccVal_TrueVal(uint8(math.Round((v - sig.Offset) / sig.Scale)))
-   ```
+</details>
 
-2. **Gettery fizyczne przycinają do `[min, max]` z DBC.** Wartość spoza zakresu przysłana przez
-   węzeł będzie wyglądała na skrajną. Prawdziwą wartość daje `RawX()`.
+<details>
+<summary><code>Pedals_NODE</code> · 0x040 · std · DLC 8 · Pedals · co 5s</summary>
 
-3. **Settery nigdy nie zwracają błędu** — za duże wartości są po cichu saturowane
-   (`SetPRND(9)` → `D`).
+```go
+// Error_Code: bity 0|16
+func (m *Pedals_NODE) Error_Code() uint16
+func (m *Pedals_NODE) SetError_Code(v uint16) *Pedals_NODE
 
-4. **`UnmarshalFrame` jest ścisły co do DLC.** Węzeł wysyłający ramkę krótszą/dłuższą niż w DBC
-   zostanie odrzucony. Np. `Pedals_END` ma w DBC DLC 0, a `LightsFR_Status` DLC 1.
+// Reserved: bity 16|4
+func (m *Pedals_NODE) Reserved() uint8
+func (m *Pedals_NODE) SetReserved(v uint8) *Pedals_NODE
 
-5. **Niesymetryczne nazwy dla sygnałów z małej litery:** `Headlights()` vs `Setheadlights()`.
+// Severity: bity 20|3
+func (m *Pedals_NODE) Severity() uint8
+func (m *Pedals_NODE) SetSeverity(v uint8) *Pedals_NODE
 
-6. **`CopyFrom` ignoruje błędy** — jeśli źródło jest niepoprawną implementacją `Reader`,
-   kopia po cichu się nie uda.
+// Node_Execution_Halted: bity 23|1
+func (m *Pedals_NODE) Node_Execution_Halted() bool
+func (m *Pedals_NODE) SetNode_Execution_Halted(v bool) *Pedals_NODE
 
-7. **`Messages().UnmarshalFrame` zwraca nowy wskaźnik przy każdym wywołaniu** — można go bezpiecznie
-   przechowywać (np. w mapie „ostatnich wartości”), ale to alokacja na ramkę.
+// Error_Specific_Data: bity 24|40
+func (m *Pedals_NODE) Error_Specific_Data() uint64
+func (m *Pedals_NODE) SetError_Specific_Data(v uint64) *Pedals_NODE
+```
 
-8. **Plik jest generowany** — nie edytuj go ręcznie. Po zmianie DBC uruchom
-   [`scripts/generate.sh`](../../scripts/generate.sh).
+</details>
 
----
+<details>
+<summary><code>Pedals_JTSN_WORKS</code> · 0x041 · std · DLC 5 · Pedals · co 100ms</summary>
 
-## 13. Znane problemy w obecnym DBC
+```go
+// BrakesLinear: bity 0|8, zakres [0, 100], %
+// Brakes linear potentiometers (LPF 25mm) readout
+func (m *Pedals_JTSN_WORKS) BrakesLinear() float64
+func (m *Pedals_JTSN_WORKS) SetBrakesLinear(v float64) *Pedals_JTSN_WORKS
+func (m *Pedals_JTSN_WORKS) RawBrakesLinear() uint8
+func (m *Pedals_JTSN_WORKS) SetRawBrakesLinear(v uint8) *Pedals_JTSN_WORKS
 
-Stan na moment pisania dokumentu:
+// BrakesHall: bity 8|8, zakres [0, 100], %
+// Brakes Hall readout
+func (m *Pedals_JTSN_WORKS) BrakesHall() float64
+func (m *Pedals_JTSN_WORKS) SetBrakesHall(v float64) *Pedals_JTSN_WORKS
+func (m *Pedals_JTSN_WORKS) RawBrakesHall() uint8
+func (m *Pedals_JTSN_WORKS) SetRawBrakesHall(v uint8) *Pedals_JTSN_WORKS
 
-1. **Pakiet się nie kompiluje.** W sekcji `BU_` pliku `CAN_DB.dbc` węzły `CoolingLeft`,
-   `CoolingRight`, `CoolingBack`, `CoolingMotor` występują dwukrotnie, więc generator tworzy
-   zduplikowane pola w `NodesDescriptor`:
+// AccelPedal: bity 16|8, zakres [0, 100], %
+// Acceleration pedal readout
+func (m *Pedals_JTSN_WORKS) AccelPedal() float64
+func (m *Pedals_JTSN_WORKS) SetAccelPedal(v float64) *Pedals_JTSN_WORKS
+func (m *Pedals_JTSN_WORKS) RawAccelPedal() uint8
+func (m *Pedals_JTSN_WORKS) SetRawAccelPedal(v uint8) *Pedals_JTSN_WORKS
 
-   ```
-   generated/CAN_DB.dbc.go:17509:2: CoolingBack redeclared
-   ```
+// Steering: bity 24|16, fiz = raw×0.1+0, zakres [-100, 100], mm
+// Wychylenie maglownicy
+func (m *Pedals_JTSN_WORKS) Steering() float64
+func (m *Pedals_JTSN_WORKS) SetSteering(v float64) *Pedals_JTSN_WORKS
+func (m *Pedals_JTSN_WORKS) RawSteering() int16
+func (m *Pedals_JTSN_WORKS) SetRawSteering(v int16) *Pedals_JTSN_WORKS
+```
 
-   Rozwiązanie: usunąć duplikaty z linii `BU_:` w DBC i wygenerować kod ponownie.
+</details>
 
-2. **`Dashboard_Control.Absolute_Encoder` zawsze zwraca 540°.** W DBC:
-   `SG_ Absolute_Encoder : 0|14@1+ (0.06591796875,540) [-540|540] "deg"`. Przy offsecie `+540`
-   najmniejsza możliwa wartość fizyczna to 540, a zakres przycina wszystko do `max = 540`.
-   Najpewniej offset powinien wynosić `-540` (wtedy 14 bitów × 0.0659° pokrywa zakres −540…+540°).
-   Do czasu poprawki używaj `RawAbsolute_Encoder()`.
+<details>
+<summary><code>Pedals_END</code> · 0x05F · std · DLC 0 · Pedals</summary>
 
----
+Brak sygnałów — tylko metody wspólne.
 
-## 14. Załącznik: katalog wiadomości
+</details>
 
-Wygenerowany z `Messages().Database()`. Legenda typów sygnałów:
+<details>
+<summary><code>BMSMaster_NODE</code> · 0x080 · std · DLC 8 · BMSMaster · co 5s</summary>
 
-- `uint8`, `uint16`, `bool`… — sygnał prosty: tylko `X()` / `SetX()` z tym typem.
-- `float64 / Raw T [jednostka]` — sygnał fizyczny: `X()` zwraca `float64`, `RawX()` zwraca `T`.
-- `enum` — własny typ `<Msg>_<Signal>` ze stałymi.
-- Nadawca `Vector__XXX` — w DBC brak nadawcy.
+```go
+// Error_Code: bity 0|16
+// Error code from csv errors file
+func (m *BMSMaster_NODE) Error_Code() uint16
+func (m *BMSMaster_NODE) SetError_Code(v uint16) *BMSMaster_NODE
 
-| Wiadomość | ID | Ramka | DLC | Nadawca | Cykl | Sygnały |
-|---|---|---|---|---|---|---|
-| `Pedals_STATIC_EnginesNMT` | 0x0 | std | 2 | Pedals | — | `NMT_Command` (uint8)<br>`NodeID` (uint8) |
-| `SafeState_Activ` | 0x1 | std | 8 | — (`Vector__XXX`) | — | — (brak sygnałów) |
-| `SafeState_AccVal` | 0x2 | std | 8 | SafeState | 10s | `AccVal_TrueVal` (float64 / Raw uint8 [g]) |
-| `SafeState_NODE` | 0x3 | std | 8 | SafeState | 5s | `ErrorCode` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `CoolingCabinManual` | 0xD | std | 8 | — (`Vector__XXX`) | — | `FanManual` (float64 / Raw enum) |
-| `SafeState_SyncTick` | 0x1E | std | 8 | SafeState | 10s | `SyncTick` (uint32) |
-| `SafeState_END` | 0x1F | std | 8 | SafeState | — | — (brak sygnałów) |
-| `Pedals_NODE` | 0x40 | std | 8 | Pedals | 5s | `Error_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `Pedals_JTSN_WORKS` | 0x41 | std | 5 | Pedals | 100ms | `BrakesLinear` (float64 / Raw uint8 [%])<br>`BrakesHall` (float64 / Raw uint8 [%])<br>`AccelPedal` (float64 / Raw uint8 [%])<br>`Steering` (float64 / Raw int16 [mm]) |
-| `Pedals_END` | 0x5F | std | 0 | Pedals | — | — (brak sygnałów) |
-| `BMSMaster_NODE` | 0x80 | std | 8 | BMSMaster | 5s | `Error_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `BMSMaster_MasterVoltCurrTemp` | 0x82 | std | 6 | BMSMaster | 500ms | `BMSMaster_MasterBatteryVoltage` (float64 / Raw uint16 [V])<br>`BMSMaster_MasterBatteryCurrent` (float64 / Raw int16 [A])<br>`BMSMaster_MasterBatteryTemperature` (float64 / Raw uint16 [C]) |
-| `BMSMaster_PCBsTherm1Temp` | 0x83 | std | 7 | BMSMaster | 1s | `BMSMaster_PCB1Therm1Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB2Therm1Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB3Therm1Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB4Therm1Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB5Therm1Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB6Therm1Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB7Therm1Temp` (float64 / Raw uint8 [C]) |
-| `BMSMaster_PCBsTherm2Temp` | 0x84 | std | 7 | BMSMaster | 1s | `BMSMaster_PCB1Therm2Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB2Therm2Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB3Therm2Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB4Therm2Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB5Therm2Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB6Therm2Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB7Therm2Temp` (float64 / Raw uint8 [C]) |
-| `BMSMaster_PCBsTherm3Temp` | 0x85 | std | 7 | BMSMaster | 1s | `BMSMaster_PCB1Therm3Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB2Therm3Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB3Therm3Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB4Therm3Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB5Therm3Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB6Therm3Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB7Therm3Temp` (float64 / Raw uint8 [C]) |
-| `BMSMaster_PCBsTherm4Temp` | 0x86 | std | 7 | BMSMaster | 1s | `BMSMaster_PCB1Therm4Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB2Therm4Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB3Therm4Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB4Therm4Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB5Therm4Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB6Therm4Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB7Therm4Temp` (float64 / Raw uint8 [C]) |
-| `BMSMaster_PCBsTherm5Temp` | 0x87 | std | 7 | BMSMaster | 1s | `BMSMaster_PCB1Therm5Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB2Therm5Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB3Therm5Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB4Therm5Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB5Therm5Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB6Therm5Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB7Therm5Temp` (float64 / Raw uint8 [C]) |
-| `BMSMaster_PCBsTherm6Temp` | 0x88 | std | 7 | BMSMaster | 1s | `BMSMaster_PCB1Therm6Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB2Therm6Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB3Therm6Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB4Therm6Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB5Therm6Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB6Therm6Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB7Therm6Temp` (float64 / Raw uint8 [C]) |
-| `BMSMaster_PCBsTherm7Temp` | 0x89 | std | 7 | BMSMaster | 1s | `BMSMaster_PCB1Therm7Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB2Therm7Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB3Therm7Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB4Therm7Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB5Therm7Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB6Therm7Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB7Therm7Temp` (float64 / Raw uint8 [C]) |
-| `BMSMaster_PCBsTherm8Temp` | 0x8A | std | 7 | BMSMaster | 1s | `BMSMaster_PCB1Therm8Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB2Therm8Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB3Therm8Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB4Therm8Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB5Therm8Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB6Therm8Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB7Therm8Temp` (float64 / Raw uint8 [C]) |
-| `BMSMaster_PCBsTherm9Temp` | 0x8B | std | 7 | BMSMaster | 1s | `BMSMaster_PCB1Therm9Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB2Therm9Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB3Therm9Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB4Therm9Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB5Therm9Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB6Therm9Temp` (float64 / Raw uint8 [C])<br>`BMSMaster_PCB7Therm9Temp` (float64 / Raw uint8 [C]) |
-| `BMSMaster_JK_Pack` | 0x8C | std | 8 | BMSMaster | 1s | `BMSMaster_JK_PackVoltage` (float64 / Raw uint16 [V])<br>`BMSMaster_JK_PackCurrent` (float64 / Raw int16 [A])<br>`BMSMaster_JK_SOC` (float64 / Raw uint8 [%])<br>`BMSMaster_JK_SOH` (float64 / Raw uint8 [%])<br>`BMSMaster_JK_StatusFlags` (uint8)<br>`BMSMaster_JK_ModeFlags` (uint8) |
-| `BMSMaster_JK_Cells_1_4` | 0x8D | std | 8 | BMSMaster | 1s | `BMSMaster_JK_Cell1_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell2_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell3_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell4_mV` (float64 / Raw uint16 [mV]) |
-| `BMSMaster_JK_Cells_5_8` | 0x8E | std | 8 | BMSMaster | 1s | `BMSMaster_JK_Cell5_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell6_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell7_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell8_mV` (float64 / Raw uint16 [mV]) |
-| `BMSMaster_JK_Cells_9_12` | 0x8F | std | 8 | BMSMaster | 1s | `BMSMaster_JK_Cell9_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell10_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell11_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell12_mV` (float64 / Raw uint16 [mV]) |
-| `BMSMaster_JK_Cells_13_16` | 0x90 | std | 8 | BMSMaster | 1s | `BMSMaster_JK_Cell13_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell14_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell15_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell16_mV` (float64 / Raw uint16 [mV]) |
-| `BMSMaster_JK_Cells_17_20` | 0x91 | std | 8 | BMSMaster | 1s | `BMSMaster_JK_Cell17_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell18_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell19_mV` (float64 / Raw uint16 [mV])<br>`BMSMaster_JK_Cell20_mV` (float64 / Raw uint16 [mV]) |
-| `BMSMaster_JK_Cells_21` | 0x92 | std | 2 | BMSMaster | 1s | `BMSMaster_JK_Cell21_mV` (float64 / Raw uint16 [mV]) |
-| `BMSMaster_JK_Temp` | 0x93 | std | 8 | BMSMaster | 1s | `BMSMaster_JK_InternalTemp` (float64 / Raw int8 [C])<br>`BMSMaster_JK_ContactorTemp` (float64 / Raw int8 [C])<br>`BMSMaster_JK_ControlBowlTemp` (float64 / Raw int8 [C]) |
-| `BMSMaster_JK_CycleStats` | 0x94 | std | 8 | BMSMaster | 1s | `BMSMaster_JK_Cycles` (uint16)<br>`BMSMaster_JK_CellCount` (float64 / Raw uint8) |
-| `BMSMaster_END` | 0x9F | std | 8 | BMSMaster | 1s | — (brak sygnałów) |
-| `EngineLeft_STATIC_EMCY` | 0xA6 | std | 8 | EngineLeft | — | `LeftMotorErrorMsg` (uint8) |
-| `EngineRight_STATIC_EMCY` | 0xA7 | std | 8 | EngineRight | — | `RightMotorErrorMsg` (uint8) |
-| `RCD_STATIC_NODE` | 0xC0 | std | 8 | RCD | 2s | `Error_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Sprecific_Data` (uint64) |
-| `RCD_Status` | 0xC1 | std | 8 | RCD | 1s | `ChargingPortStatus` (enum) |
-| `RCD_STATIC_END` | 0xDF | std | 8 | RCD | — | — (brak sygnałów) |
-| `EngineLeft_STATIC_TPDO1` | 0x1A6 | std | 8 | EngineLeft | — | `LeftMotorRPM` (float64 / Raw int16 [rpm])<br>`LeftMotorCurrent` (float64 / Raw int16 [A])<br>`LeftMotorVoltage` (float64 / Raw uint16 [V])<br>`LeftMotorTorque` (float64 / Raw int16 [Nm]) |
-| `EngineRight_STATIC_TPDO1` | 0x1A7 | std | 8 | EngineRight | — | `RightMotorRPM` (float64 / Raw int16 [rpm])<br>`RightMotorCurrent` (float64 / Raw int16 [A])<br>`RightMotorVoltage` (float64 / Raw uint16 [V])<br>`RightMotorTorque` (float64 / Raw int16 [Nm]) |
-| `JETSON_STATIC_NODE` | 0x200 | std | 8 | JETSON | — | `Error_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `JETSON_STATIC_ChildMode` | 0x201 | std | 1 | JETSON | — | `ThrottleLimiter` (float64 / Raw uint8) |
-| `JETSON_STATIC_PedalSensitivity` | 0x202 | std | 2 | JETSON | — | `Function_Z` (float64 / Raw uint16) |
-| `JETSON_STATIC_TorqueVectoring` | 0x203 | std | 1 | JETSON | — | `TorqueVectoringGain` (float64 / Raw uint8 [%]) |
-| `JETSON_STATIC_END` | 0x21F | std | 8 | JETSON | — | — (brak sygnałów) |
-| `JETSON_STATIC_EngineLeft_RPDO1` | 0x226 | std | 8 | JETSON | — | `LeftMotorThrottleComand` (int16) |
-| `JETSON_STATIC_EngineRight_RPDO1` | 0x227 | std | 8 | JETSON | — | `RightMotorThrottleComand` (int16) |
-| `EngineLeft_STATIC_TPDO2` | 0x2A6 | std | 8 | EngineLeft | — | `LeftMotorControllerTemp` (float64 / Raw int16 [C])<br>`LeftMotorContactorState` (float64 / Raw uint8)<br>`LeftMotorEMBrakeState` (float64 / Raw uint8) |
-| `EngineRight_STATIC_TPDO2` | 0x2A7 | std | 8 | EngineRight | — | `RightMotorControllerTemp` (float64 / Raw int16 [C])<br>`RightMotorContactorState` (float64 / Raw uint8)<br>`RightMotorEMBrakeState` (float64 / Raw uint8) |
-| `SmallBMS_NODE` | 0x360 | std | 8 | SmallBMS | — | — (brak sygnałów) |
-| `SmallBMS_END` | 0x37F | std | 8 | SmallBMS | — | — (brak sygnałów) |
-| `Dashboard_NODE` | 0x3E0 | std | 8 | Dashboard | 5s | `Error_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `Dashboard_Control` | 0x3E1 | std | 8 | Dashboard | 100ms | `Absolute_Encoder` (float64 / Raw uint16 [deg])<br>`PRND` (enum)<br>`Mode` (enum) |
-| `Dashboard_Lights` | 0x3E2 | std | 1 | Dashboard | — | `Headlights` (enum)<br>`TurnSignal_Left` (enum)<br>`TurnSignal_Right` (enum)<br>`Emergency` (enum) |
-| `Dashboard_Wipers` | 0x3E3 | std | 1 | Dashboard | — | `Status` (enum) |
-| `Dashboard_CC` | 0x3E4 | std | 0 | Dashboard | — | — (brak sygnałów) |
-| `Dashboard_END` | 0x3FF | std | 0 | Dashboard | — | — (brak sygnałów) |
-| `MPPT_NODE` | 0x460 | std | 8 | MPPT | — | — (brak sygnałów) |
-| `MPPT_END` | 0x47F | std | 8 | MPPT | — | — (brak sygnałów) |
-| `CoolingBack_NODE` | 0x4E0 | std | 8 | CoolingBack | — | `ErrorCode` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `CoolingBack_Fan` | 0x4E1 | std | 2 | CoolingBack | — | `SpeedF1` (float64 / Raw uint8)<br>`SpeedF2` (float64 / Raw uint8) |
-| `CoolingBack_END` | 0x4FF | std | 0 | CoolingBack | — | — (brak sygnałów) |
-| `CoolingLeft_NODE` | 0x500 | std | 8 | CoolingLeft | — | `ErrorCode` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `CoolingLeft_Sensor` | 0x501 | std | 4 | CoolingLeft | — | `Sensor_Temp` (float64 / Raw int16 [C])<br>`Sensor_RH` (float64 / Raw uint16) |
-| `CoolingLeft_Fan` | 0x502 | std | 2 | CoolingLeft | — | `SpeedF1` (float64 / Raw uint8)<br>`SpeedF2` (float64 / Raw uint8) |
-| `CoolingLeft_Serwo` | 0x503 | std | 2 | CoolingLeft | — | `PosSerwo1` (float64 / Raw uint8)<br>`PosSerwo2` (float64 / Raw uint8) |
-| `CoolingLeft_END` | 0x51F | std | 0 | CoolingLeft | — | — (brak sygnałów) |
-| `CoolingRight_NODE` | 0x520 | std | 8 | CoolingRight | — | `ErrorCode` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `CoolingRight_Sensor` | 0x521 | std | 4 | CoolingRight | — | `Sensor_Temp` (float64 / Raw int16 [C])<br>`Sensor_RH` (float64 / Raw uint16) |
-| `CoolingRight_Fan` | 0x522 | std | 2 | CoolingRight | — | `SpeedF1` (float64 / Raw uint8)<br>`SpeedF2` (float64 / Raw uint8) |
-| `CoolingRight_Serwo` | 0x523 | std | 2 | CoolingRight | — | `PosSerwo1` (float64 / Raw uint8)<br>`PosSerwo2` (float64 / Raw uint8) |
-| `CoolingRight_END` | 0x53F | std | 0 | CoolingRight | — | — (brak sygnałów) |
-| `CoolingMotor_NODE` | 0x540 | std | 8 | CoolingMotor | — | `ErrorCode` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `CoolingMotor_Sensor` | 0x541 | std | 4 | CoolingMotor | — | `Sensor_Temp` (float64 / Raw int16 [C])<br>`Sensor_RH` (float64 / Raw uint16) |
-| `CoolingMotor_Fan` | 0x542 | std | 2 | CoolingMotor | — | `SpeedF1` (float64 / Raw uint8)<br>`SpeedF2` (float64 / Raw uint8) |
-| `CoolingMotor_Serwo` | 0x543 | std | 2 | CoolingMotor | — | `PosSerwo1` (float64 / Raw uint8)<br>`PosSerwo2` (float64 / Raw uint8) |
-| `CoolingMotor_END` | 0x55F | std | 0 | CoolingMotor | — | — (brak sygnałów) |
-| `LowVoltConverter_NODE` | 0x5C0 | std | 8 | Converter | — | — (brak sygnałów) |
-| `LowVoltConverter_END` | 0x5DF | std | 8 | Converter | — | — (brak sygnałów) |
-| `SensorFR_NODE` | 0x640 | std | 8 | SensorFR | — | `Error_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `SensorFR_Wheel_Speed` | 0x641 | std | 2 | SensorFR | — | `SensorFR_Wheel_Speed` (float64 / Raw uint16 [m/s]) |
-| `SensorFR_Suspension` | 0x642 | std | 2 | SensorFR | — | `SensorFR_Suspension` (float64 / Raw int16 [mm]) |
-| `SensorFR_Door_Sensor` | 0x643 | std | 1 | SensorFR | — | `SensorFR_Door_Sensor` (bool) |
-| `SensorFR_END` | 0x65F | std | 8 | SensorFR | — | — (brak sygnałów) |
-| `SensorFL_NODE` | 0x660 | std | 8 | SensorFL | — | `Erro_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `SensorFL_Wheel_Speed` | 0x661 | std | 2 | SensorFL | — | `SensorFL_Wheel_Speed` (float64 / Raw uint16 [m/s]) |
-| `SensorFL_Suspension` | 0x662 | std | 2 | SensorFL | — | `SensorFL_Suspension` (float64 / Raw int16 [mm]) |
-| `SensorFL_Door_Sensor` | 0x663 | std | 1 | SensorFL | — | `SensorFL_Door_Sensor` (bool) |
-| `SensorFL_END` | 0x675 | std | 8 | SensorFL | — | — (brak sygnałów) |
-| `SensorRR_NODE` | 0x680 | std | 8 | SensorRR | — | `Erro_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `SensorRR_Wheel_Speed` | 0x681 | std | 2 | SensorRR | — | `SensorRR_Wheel_Speed` (float64 / Raw uint16 [m/s]) |
-| `SensorRR_Suspension` | 0x682 | std | 2 | SensorRR | — | `SensorRR_Suspension` (float64 / Raw int16 [mm]) |
-| `SensorRR_Door_Sensor` | 0x683 | std | 1 | SensorRR | — | `SensorRR_Door_Sensor` (bool) |
-| `SensorRR_END` | 0x69F | std | 8 | SensorRR | — | — (brak sygnałów) |
-| `SensorRL_NODE` | 0x6A0 | std | 8 | SensorRL | — | `Error_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Sprecific_Data` (uint64) |
-| `SensorRL_Wheel_Speed` | 0x6A1 | std | 2 | SensorRL | — | `SensorRL_Wheel_Speed` (float64 / Raw uint16 [m/s]) |
-| `SensorRL_Suspension` | 0x6A2 | std | 2 | SensorRL | — | `SensorRL_Suspension` (float64 / Raw int16 [m/s]) |
-| `SensorRL_Door_Sensor` | 0x6A3 | std | 1 | SensorRL | — | `SensorRL_Door_Sensor` (bool) |
-| `SensorRL_END` | 0x6BF | std | 8 | SensorRL | — | — (brak sygnałów) |
-| `EngineLeft_STATIC_NMT` | 0x726 | std | 1 | EngineLeft | — | `LeftMotorNMTState` (enum) |
-| `EngineRight_STATIC_NMT` | 0x727 | std | 1 | EngineRight | — | `RightMotorNMTState` (enum) |
-| `LightsFR_NODE` | 0x740 | std | 8 | LightsFR | — | `Error_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `LightsFR_Status` | 0x741 | std | 1 | LightsFR | — | `smallLens1` (enum)<br>`smallLens2` (enum)<br>`direction` (enum)<br>`day` (enum)<br>`sideDirection` (enum)<br>`headlights` (enum)<br>`highBeams` (enum) |
-| `LightsFR_END` | 0x75F | std | 8 | LightsFR | — | — (brak sygnałów) |
-| `LightsFL_NODE` | 0x760 | std | 8 | LightsFL | — | `Error_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `LightsFL_Status` | 0x761 | std | 1 | LightsFL | — | `smallLens1` (enum)<br>`smallLens2` (enum)<br>`direction` (enum)<br>`day` (enum)<br>`sideDirection` (enum)<br>`headlights` (enum)<br>`highBeams` (enum) |
-| `LightsFL_END` | 0x77F | std | 8 | LightsFL | — | — (brak sygnałów) |
-| `LightsRR_NODE` | 0x780 | std | 8 | LightsRR | — | `Error_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `LightsRR_Status` | 0x781 | std | 1 | LightsRR | — | `reverse` (enum)<br>`sideStop` (enum)<br>`direction` (enum)<br>`positionCircles` (enum)<br>`safeState` (enum)<br>`middleStop` (enum)<br>`positionSide` (enum) |
-| `LightsRR_END` | 0x79F | std | 8 | LightsRR | — | — (brak sygnałów) |
-| `LightsRL_NODE` | 0x7A0 | std | 8 | LightsRL | — | `Error_Code` (uint16)<br>`Reserved` (uint8)<br>`Severity` (uint8)<br>`Node_Execution_Halted` (bool)<br>`Error_Specific_Data` (uint64) |
-| `LightsRL_Status` | 0x7A1 | std | 1 | LightsRL | — | `reverse` (enum)<br>`sideStop` (enum)<br>`direction` (enum)<br>`positionCircles` (enum)<br>`safeState` (enum)<br>`positionWhole` (enum)<br>`positionSide` (enum) |
-| `LightsRL_END` | 0x7BF | std | 8 | LightsRL | — | — (brak sygnałów) |
-| `RCD_STATIC_Charger1Comms` | 0x1806E5F4 | **ext** | 8 | RCD | 1s | `MaxChargVolt` (float64 / Raw uint16 [V])<br>`MaxChargCurr` (float64 / Raw uint16 [A])<br>`Control` (float64 / Raw enum) |
-| `RCD_STATIC_Charger2Comms` | 0x1806E7F4 | **ext** | 8 | RCD | 1s | `MaxChargVolt` (float64 / Raw uint16 [V])<br>`MaxChargCurr` (float64 / Raw uint16 [A])<br>`Control` (float64 / Raw enum) |
-| `RCD_STATIC_Charger3Comms` | 0x1806E8F4 | **ext** | 8 | RCD | 1s | `MaxChargVolt` (float64 / Raw uint16 [V])<br>`MaxChargCurr` (float64 / Raw uint16 [A])<br>`Control` (float64 / Raw enum) |
-| `Charger1_STATIC_OUT` | 0x18FF50E5 | **ext** | 8 | Charger1 | — | `Charger1OutputVoltage` (float64 / Raw uint16 [V])<br>`Charger1OutputCurrent` (float64 / Raw uint16 [A])<br>`Charger1HardwareFailure` (enum)<br>`Charger1Temperature` (enum)<br>`Charger1InputVoltage` (enum)<br>`Charger1StaringState` (enum)<br>`Charger1CommunicationState` (enum) |
-| `Charger2_STATIC_OUT` | 0x18FF50E7 | **ext** | 8 | Charger2 | — | `Charger2OutputVoltage` (float64 / Raw uint16 [V])<br>`Charger2OutputCurrent` (float64 / Raw uint16 [A])<br>`Charger2HardwareFailure` (enum)<br>`Charger2Temperature` (enum)<br>`Charger2InputVoltage` (enum)<br>`Charger2StaringState` (enum)<br>`Charger2CommunicationState` (enum) |
-| `Charger3_STATIC_OUT` | 0x18FF50E8 | **ext** | 8 | Charger3 | — | `Charger3OutputVoltage` (float64 / Raw uint16 [V])<br>`Charger3OutputCurrent` (float64 / Raw uint16 [A])<br>`Charger3HardwareFailure` (enum)<br>`Charger3Temperature` (enum)<br>`Charger3InputVoltage` (enum)<br>`Charger3StaringState` (enum)<br>`Charger3CommunicationState` (enum) |
+// Reserved: bity 16|4
+// Reserved for future use
+func (m *BMSMaster_NODE) Reserved() uint8
+func (m *BMSMaster_NODE) SetReserved(v uint8) *BMSMaster_NODE
+
+// Severity: bity 20|3
+func (m *BMSMaster_NODE) Severity() uint8
+func (m *BMSMaster_NODE) SetSeverity(v uint8) *BMSMaster_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *BMSMaster_NODE) Node_Execution_Halted() bool
+func (m *BMSMaster_NODE) SetNode_Execution_Halted(v bool) *BMSMaster_NODE
+
+// Error_Specific_Data: bity 24|40
+// Blob for error specific data (sensor reading, variable dump, etc. - depeneds of error)
+func (m *BMSMaster_NODE) Error_Specific_Data() uint64
+func (m *BMSMaster_NODE) SetError_Specific_Data(v uint64) *BMSMaster_NODE
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_MasterVoltCurrTemp</code> · 0x082 · std · DLC 6 · BMSMaster · co 500ms</summary>
+
+```go
+// BMSMaster_MasterBatteryVoltage: bity 0|16, fiz = raw×0.1+0, zakres [63, 87], V
+// Master battery Voltage MSB value which is read by ADC embedded in stm32 core on BMS Master board
+func (m *BMSMaster_MasterVoltCurrTemp) BMSMaster_MasterBatteryVoltage() float64
+func (m *BMSMaster_MasterVoltCurrTemp) SetBMSMaster_MasterBatteryVoltage(v float64) *BMSMaster_MasterVoltCurrTemp
+func (m *BMSMaster_MasterVoltCurrTemp) RawBMSMaster_MasterBatteryVoltage() uint16
+func (m *BMSMaster_MasterVoltCurrTemp) SetRawBMSMaster_MasterBatteryVoltage(v uint16) *BMSMaster_MasterVoltCurrTemp
+
+// BMSMaster_MasterBatteryCurrent: bity 16|16, fiz = raw×0.1+0, zakres [-350, 350], A
+// Master battery Current LSB value which is read by ADC embedded in stm32 core on BMS Master board. SIGN CONVENTION: positive = charging, negative = discharging - the JK's own convention, so the two current sources compare directly.
+func (m *BMSMaster_MasterVoltCurrTemp) BMSMaster_MasterBatteryCurrent() float64
+func (m *BMSMaster_MasterVoltCurrTemp) SetBMSMaster_MasterBatteryCurrent(v float64) *BMSMaster_MasterVoltCurrTemp
+func (m *BMSMaster_MasterVoltCurrTemp) RawBMSMaster_MasterBatteryCurrent() int16
+func (m *BMSMaster_MasterVoltCurrTemp) SetRawBMSMaster_MasterBatteryCurrent(v int16) *BMSMaster_MasterVoltCurrTemp
+
+// BMSMaster_MasterBatteryTemperature: bity 32|16, fiz = raw×0.01+0, zakres [0, 100], C
+// Master battery Temperature MSB value which is read by ADC embedded in stm32 core on BMS Master board
+func (m *BMSMaster_MasterVoltCurrTemp) BMSMaster_MasterBatteryTemperature() float64
+func (m *BMSMaster_MasterVoltCurrTemp) SetBMSMaster_MasterBatteryTemperature(v float64) *BMSMaster_MasterVoltCurrTemp
+func (m *BMSMaster_MasterVoltCurrTemp) RawBMSMaster_MasterBatteryTemperature() uint16
+func (m *BMSMaster_MasterVoltCurrTemp) SetRawBMSMaster_MasterBatteryTemperature(v uint16) *BMSMaster_MasterVoltCurrTemp
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_PCBsTherm1Temp</code> · 0x083 · std · DLC 7 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_PCB1Therm1Temp: bity 0|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm1Temp) BMSMaster_PCB1Therm1Temp() float64
+func (m *BMSMaster_PCBsTherm1Temp) SetBMSMaster_PCB1Therm1Temp(v float64) *BMSMaster_PCBsTherm1Temp
+func (m *BMSMaster_PCBsTherm1Temp) RawBMSMaster_PCB1Therm1Temp() uint8
+func (m *BMSMaster_PCBsTherm1Temp) SetRawBMSMaster_PCB1Therm1Temp(v uint8) *BMSMaster_PCBsTherm1Temp
+
+// BMSMaster_PCB2Therm1Temp: bity 8|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm1Temp) BMSMaster_PCB2Therm1Temp() float64
+func (m *BMSMaster_PCBsTherm1Temp) SetBMSMaster_PCB2Therm1Temp(v float64) *BMSMaster_PCBsTherm1Temp
+func (m *BMSMaster_PCBsTherm1Temp) RawBMSMaster_PCB2Therm1Temp() uint8
+func (m *BMSMaster_PCBsTherm1Temp) SetRawBMSMaster_PCB2Therm1Temp(v uint8) *BMSMaster_PCBsTherm1Temp
+
+// BMSMaster_PCB3Therm1Temp: bity 16|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm1Temp) BMSMaster_PCB3Therm1Temp() float64
+func (m *BMSMaster_PCBsTherm1Temp) SetBMSMaster_PCB3Therm1Temp(v float64) *BMSMaster_PCBsTherm1Temp
+func (m *BMSMaster_PCBsTherm1Temp) RawBMSMaster_PCB3Therm1Temp() uint8
+func (m *BMSMaster_PCBsTherm1Temp) SetRawBMSMaster_PCB3Therm1Temp(v uint8) *BMSMaster_PCBsTherm1Temp
+
+// BMSMaster_PCB4Therm1Temp: bity 24|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm1Temp) BMSMaster_PCB4Therm1Temp() float64
+func (m *BMSMaster_PCBsTherm1Temp) SetBMSMaster_PCB4Therm1Temp(v float64) *BMSMaster_PCBsTherm1Temp
+func (m *BMSMaster_PCBsTherm1Temp) RawBMSMaster_PCB4Therm1Temp() uint8
+func (m *BMSMaster_PCBsTherm1Temp) SetRawBMSMaster_PCB4Therm1Temp(v uint8) *BMSMaster_PCBsTherm1Temp
+
+// BMSMaster_PCB5Therm1Temp: bity 32|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm1Temp) BMSMaster_PCB5Therm1Temp() float64
+func (m *BMSMaster_PCBsTherm1Temp) SetBMSMaster_PCB5Therm1Temp(v float64) *BMSMaster_PCBsTherm1Temp
+func (m *BMSMaster_PCBsTherm1Temp) RawBMSMaster_PCB5Therm1Temp() uint8
+func (m *BMSMaster_PCBsTherm1Temp) SetRawBMSMaster_PCB5Therm1Temp(v uint8) *BMSMaster_PCBsTherm1Temp
+
+// BMSMaster_PCB6Therm1Temp: bity 40|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm1Temp) BMSMaster_PCB6Therm1Temp() float64
+func (m *BMSMaster_PCBsTherm1Temp) SetBMSMaster_PCB6Therm1Temp(v float64) *BMSMaster_PCBsTherm1Temp
+func (m *BMSMaster_PCBsTherm1Temp) RawBMSMaster_PCB6Therm1Temp() uint8
+func (m *BMSMaster_PCBsTherm1Temp) SetRawBMSMaster_PCB6Therm1Temp(v uint8) *BMSMaster_PCBsTherm1Temp
+
+// BMSMaster_PCB7Therm1Temp: bity 48|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm1Temp) BMSMaster_PCB7Therm1Temp() float64
+func (m *BMSMaster_PCBsTherm1Temp) SetBMSMaster_PCB7Therm1Temp(v float64) *BMSMaster_PCBsTherm1Temp
+func (m *BMSMaster_PCBsTherm1Temp) RawBMSMaster_PCB7Therm1Temp() uint8
+func (m *BMSMaster_PCBsTherm1Temp) SetRawBMSMaster_PCB7Therm1Temp(v uint8) *BMSMaster_PCBsTherm1Temp
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_PCBsTherm2Temp</code> · 0x084 · std · DLC 7 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_PCB1Therm2Temp: bity 0|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm2Temp) BMSMaster_PCB1Therm2Temp() float64
+func (m *BMSMaster_PCBsTherm2Temp) SetBMSMaster_PCB1Therm2Temp(v float64) *BMSMaster_PCBsTherm2Temp
+func (m *BMSMaster_PCBsTherm2Temp) RawBMSMaster_PCB1Therm2Temp() uint8
+func (m *BMSMaster_PCBsTherm2Temp) SetRawBMSMaster_PCB1Therm2Temp(v uint8) *BMSMaster_PCBsTherm2Temp
+
+// BMSMaster_PCB2Therm2Temp: bity 8|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm2Temp) BMSMaster_PCB2Therm2Temp() float64
+func (m *BMSMaster_PCBsTherm2Temp) SetBMSMaster_PCB2Therm2Temp(v float64) *BMSMaster_PCBsTherm2Temp
+func (m *BMSMaster_PCBsTherm2Temp) RawBMSMaster_PCB2Therm2Temp() uint8
+func (m *BMSMaster_PCBsTherm2Temp) SetRawBMSMaster_PCB2Therm2Temp(v uint8) *BMSMaster_PCBsTherm2Temp
+
+// BMSMaster_PCB3Therm2Temp: bity 16|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm2Temp) BMSMaster_PCB3Therm2Temp() float64
+func (m *BMSMaster_PCBsTherm2Temp) SetBMSMaster_PCB3Therm2Temp(v float64) *BMSMaster_PCBsTherm2Temp
+func (m *BMSMaster_PCBsTherm2Temp) RawBMSMaster_PCB3Therm2Temp() uint8
+func (m *BMSMaster_PCBsTherm2Temp) SetRawBMSMaster_PCB3Therm2Temp(v uint8) *BMSMaster_PCBsTherm2Temp
+
+// BMSMaster_PCB4Therm2Temp: bity 24|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm2Temp) BMSMaster_PCB4Therm2Temp() float64
+func (m *BMSMaster_PCBsTherm2Temp) SetBMSMaster_PCB4Therm2Temp(v float64) *BMSMaster_PCBsTherm2Temp
+func (m *BMSMaster_PCBsTherm2Temp) RawBMSMaster_PCB4Therm2Temp() uint8
+func (m *BMSMaster_PCBsTherm2Temp) SetRawBMSMaster_PCB4Therm2Temp(v uint8) *BMSMaster_PCBsTherm2Temp
+
+// BMSMaster_PCB5Therm2Temp: bity 32|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm2Temp) BMSMaster_PCB5Therm2Temp() float64
+func (m *BMSMaster_PCBsTherm2Temp) SetBMSMaster_PCB5Therm2Temp(v float64) *BMSMaster_PCBsTherm2Temp
+func (m *BMSMaster_PCBsTherm2Temp) RawBMSMaster_PCB5Therm2Temp() uint8
+func (m *BMSMaster_PCBsTherm2Temp) SetRawBMSMaster_PCB5Therm2Temp(v uint8) *BMSMaster_PCBsTherm2Temp
+
+// BMSMaster_PCB6Therm2Temp: bity 40|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm2Temp) BMSMaster_PCB6Therm2Temp() float64
+func (m *BMSMaster_PCBsTherm2Temp) SetBMSMaster_PCB6Therm2Temp(v float64) *BMSMaster_PCBsTherm2Temp
+func (m *BMSMaster_PCBsTherm2Temp) RawBMSMaster_PCB6Therm2Temp() uint8
+func (m *BMSMaster_PCBsTherm2Temp) SetRawBMSMaster_PCB6Therm2Temp(v uint8) *BMSMaster_PCBsTherm2Temp
+
+// BMSMaster_PCB7Therm2Temp: bity 48|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm2Temp) BMSMaster_PCB7Therm2Temp() float64
+func (m *BMSMaster_PCBsTherm2Temp) SetBMSMaster_PCB7Therm2Temp(v float64) *BMSMaster_PCBsTherm2Temp
+func (m *BMSMaster_PCBsTherm2Temp) RawBMSMaster_PCB7Therm2Temp() uint8
+func (m *BMSMaster_PCBsTherm2Temp) SetRawBMSMaster_PCB7Therm2Temp(v uint8) *BMSMaster_PCBsTherm2Temp
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_PCBsTherm3Temp</code> · 0x085 · std · DLC 7 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_PCB1Therm3Temp: bity 0|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm3Temp) BMSMaster_PCB1Therm3Temp() float64
+func (m *BMSMaster_PCBsTherm3Temp) SetBMSMaster_PCB1Therm3Temp(v float64) *BMSMaster_PCBsTherm3Temp
+func (m *BMSMaster_PCBsTherm3Temp) RawBMSMaster_PCB1Therm3Temp() uint8
+func (m *BMSMaster_PCBsTherm3Temp) SetRawBMSMaster_PCB1Therm3Temp(v uint8) *BMSMaster_PCBsTherm3Temp
+
+// BMSMaster_PCB2Therm3Temp: bity 8|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm3Temp) BMSMaster_PCB2Therm3Temp() float64
+func (m *BMSMaster_PCBsTherm3Temp) SetBMSMaster_PCB2Therm3Temp(v float64) *BMSMaster_PCBsTherm3Temp
+func (m *BMSMaster_PCBsTherm3Temp) RawBMSMaster_PCB2Therm3Temp() uint8
+func (m *BMSMaster_PCBsTherm3Temp) SetRawBMSMaster_PCB2Therm3Temp(v uint8) *BMSMaster_PCBsTherm3Temp
+
+// BMSMaster_PCB3Therm3Temp: bity 16|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm3Temp) BMSMaster_PCB3Therm3Temp() float64
+func (m *BMSMaster_PCBsTherm3Temp) SetBMSMaster_PCB3Therm3Temp(v float64) *BMSMaster_PCBsTherm3Temp
+func (m *BMSMaster_PCBsTherm3Temp) RawBMSMaster_PCB3Therm3Temp() uint8
+func (m *BMSMaster_PCBsTherm3Temp) SetRawBMSMaster_PCB3Therm3Temp(v uint8) *BMSMaster_PCBsTherm3Temp
+
+// BMSMaster_PCB4Therm3Temp: bity 24|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm3Temp) BMSMaster_PCB4Therm3Temp() float64
+func (m *BMSMaster_PCBsTherm3Temp) SetBMSMaster_PCB4Therm3Temp(v float64) *BMSMaster_PCBsTherm3Temp
+func (m *BMSMaster_PCBsTherm3Temp) RawBMSMaster_PCB4Therm3Temp() uint8
+func (m *BMSMaster_PCBsTherm3Temp) SetRawBMSMaster_PCB4Therm3Temp(v uint8) *BMSMaster_PCBsTherm3Temp
+
+// BMSMaster_PCB5Therm3Temp: bity 32|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm3Temp) BMSMaster_PCB5Therm3Temp() float64
+func (m *BMSMaster_PCBsTherm3Temp) SetBMSMaster_PCB5Therm3Temp(v float64) *BMSMaster_PCBsTherm3Temp
+func (m *BMSMaster_PCBsTherm3Temp) RawBMSMaster_PCB5Therm3Temp() uint8
+func (m *BMSMaster_PCBsTherm3Temp) SetRawBMSMaster_PCB5Therm3Temp(v uint8) *BMSMaster_PCBsTherm3Temp
+
+// BMSMaster_PCB6Therm3Temp: bity 40|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm3Temp) BMSMaster_PCB6Therm3Temp() float64
+func (m *BMSMaster_PCBsTherm3Temp) SetBMSMaster_PCB6Therm3Temp(v float64) *BMSMaster_PCBsTherm3Temp
+func (m *BMSMaster_PCBsTherm3Temp) RawBMSMaster_PCB6Therm3Temp() uint8
+func (m *BMSMaster_PCBsTherm3Temp) SetRawBMSMaster_PCB6Therm3Temp(v uint8) *BMSMaster_PCBsTherm3Temp
+
+// BMSMaster_PCB7Therm3Temp: bity 48|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm3Temp) BMSMaster_PCB7Therm3Temp() float64
+func (m *BMSMaster_PCBsTherm3Temp) SetBMSMaster_PCB7Therm3Temp(v float64) *BMSMaster_PCBsTherm3Temp
+func (m *BMSMaster_PCBsTherm3Temp) RawBMSMaster_PCB7Therm3Temp() uint8
+func (m *BMSMaster_PCBsTherm3Temp) SetRawBMSMaster_PCB7Therm3Temp(v uint8) *BMSMaster_PCBsTherm3Temp
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_PCBsTherm4Temp</code> · 0x086 · std · DLC 7 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_PCB1Therm4Temp: bity 0|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm4Temp) BMSMaster_PCB1Therm4Temp() float64
+func (m *BMSMaster_PCBsTherm4Temp) SetBMSMaster_PCB1Therm4Temp(v float64) *BMSMaster_PCBsTherm4Temp
+func (m *BMSMaster_PCBsTherm4Temp) RawBMSMaster_PCB1Therm4Temp() uint8
+func (m *BMSMaster_PCBsTherm4Temp) SetRawBMSMaster_PCB1Therm4Temp(v uint8) *BMSMaster_PCBsTherm4Temp
+
+// BMSMaster_PCB2Therm4Temp: bity 8|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm4Temp) BMSMaster_PCB2Therm4Temp() float64
+func (m *BMSMaster_PCBsTherm4Temp) SetBMSMaster_PCB2Therm4Temp(v float64) *BMSMaster_PCBsTherm4Temp
+func (m *BMSMaster_PCBsTherm4Temp) RawBMSMaster_PCB2Therm4Temp() uint8
+func (m *BMSMaster_PCBsTherm4Temp) SetRawBMSMaster_PCB2Therm4Temp(v uint8) *BMSMaster_PCBsTherm4Temp
+
+// BMSMaster_PCB3Therm4Temp: bity 16|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm4Temp) BMSMaster_PCB3Therm4Temp() float64
+func (m *BMSMaster_PCBsTherm4Temp) SetBMSMaster_PCB3Therm4Temp(v float64) *BMSMaster_PCBsTherm4Temp
+func (m *BMSMaster_PCBsTherm4Temp) RawBMSMaster_PCB3Therm4Temp() uint8
+func (m *BMSMaster_PCBsTherm4Temp) SetRawBMSMaster_PCB3Therm4Temp(v uint8) *BMSMaster_PCBsTherm4Temp
+
+// BMSMaster_PCB4Therm4Temp: bity 24|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm4Temp) BMSMaster_PCB4Therm4Temp() float64
+func (m *BMSMaster_PCBsTherm4Temp) SetBMSMaster_PCB4Therm4Temp(v float64) *BMSMaster_PCBsTherm4Temp
+func (m *BMSMaster_PCBsTherm4Temp) RawBMSMaster_PCB4Therm4Temp() uint8
+func (m *BMSMaster_PCBsTherm4Temp) SetRawBMSMaster_PCB4Therm4Temp(v uint8) *BMSMaster_PCBsTherm4Temp
+
+// BMSMaster_PCB5Therm4Temp: bity 32|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm4Temp) BMSMaster_PCB5Therm4Temp() float64
+func (m *BMSMaster_PCBsTherm4Temp) SetBMSMaster_PCB5Therm4Temp(v float64) *BMSMaster_PCBsTherm4Temp
+func (m *BMSMaster_PCBsTherm4Temp) RawBMSMaster_PCB5Therm4Temp() uint8
+func (m *BMSMaster_PCBsTherm4Temp) SetRawBMSMaster_PCB5Therm4Temp(v uint8) *BMSMaster_PCBsTherm4Temp
+
+// BMSMaster_PCB6Therm4Temp: bity 40|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm4Temp) BMSMaster_PCB6Therm4Temp() float64
+func (m *BMSMaster_PCBsTherm4Temp) SetBMSMaster_PCB6Therm4Temp(v float64) *BMSMaster_PCBsTherm4Temp
+func (m *BMSMaster_PCBsTherm4Temp) RawBMSMaster_PCB6Therm4Temp() uint8
+func (m *BMSMaster_PCBsTherm4Temp) SetRawBMSMaster_PCB6Therm4Temp(v uint8) *BMSMaster_PCBsTherm4Temp
+
+// BMSMaster_PCB7Therm4Temp: bity 48|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm4Temp) BMSMaster_PCB7Therm4Temp() float64
+func (m *BMSMaster_PCBsTherm4Temp) SetBMSMaster_PCB7Therm4Temp(v float64) *BMSMaster_PCBsTherm4Temp
+func (m *BMSMaster_PCBsTherm4Temp) RawBMSMaster_PCB7Therm4Temp() uint8
+func (m *BMSMaster_PCBsTherm4Temp) SetRawBMSMaster_PCB7Therm4Temp(v uint8) *BMSMaster_PCBsTherm4Temp
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_PCBsTherm5Temp</code> · 0x087 · std · DLC 7 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_PCB1Therm5Temp: bity 0|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm5Temp) BMSMaster_PCB1Therm5Temp() float64
+func (m *BMSMaster_PCBsTherm5Temp) SetBMSMaster_PCB1Therm5Temp(v float64) *BMSMaster_PCBsTherm5Temp
+func (m *BMSMaster_PCBsTherm5Temp) RawBMSMaster_PCB1Therm5Temp() uint8
+func (m *BMSMaster_PCBsTherm5Temp) SetRawBMSMaster_PCB1Therm5Temp(v uint8) *BMSMaster_PCBsTherm5Temp
+
+// BMSMaster_PCB2Therm5Temp: bity 8|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm5Temp) BMSMaster_PCB2Therm5Temp() float64
+func (m *BMSMaster_PCBsTherm5Temp) SetBMSMaster_PCB2Therm5Temp(v float64) *BMSMaster_PCBsTherm5Temp
+func (m *BMSMaster_PCBsTherm5Temp) RawBMSMaster_PCB2Therm5Temp() uint8
+func (m *BMSMaster_PCBsTherm5Temp) SetRawBMSMaster_PCB2Therm5Temp(v uint8) *BMSMaster_PCBsTherm5Temp
+
+// BMSMaster_PCB3Therm5Temp: bity 16|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm5Temp) BMSMaster_PCB3Therm5Temp() float64
+func (m *BMSMaster_PCBsTherm5Temp) SetBMSMaster_PCB3Therm5Temp(v float64) *BMSMaster_PCBsTherm5Temp
+func (m *BMSMaster_PCBsTherm5Temp) RawBMSMaster_PCB3Therm5Temp() uint8
+func (m *BMSMaster_PCBsTherm5Temp) SetRawBMSMaster_PCB3Therm5Temp(v uint8) *BMSMaster_PCBsTherm5Temp
+
+// BMSMaster_PCB4Therm5Temp: bity 24|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm5Temp) BMSMaster_PCB4Therm5Temp() float64
+func (m *BMSMaster_PCBsTherm5Temp) SetBMSMaster_PCB4Therm5Temp(v float64) *BMSMaster_PCBsTherm5Temp
+func (m *BMSMaster_PCBsTherm5Temp) RawBMSMaster_PCB4Therm5Temp() uint8
+func (m *BMSMaster_PCBsTherm5Temp) SetRawBMSMaster_PCB4Therm5Temp(v uint8) *BMSMaster_PCBsTherm5Temp
+
+// BMSMaster_PCB5Therm5Temp: bity 32|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm5Temp) BMSMaster_PCB5Therm5Temp() float64
+func (m *BMSMaster_PCBsTherm5Temp) SetBMSMaster_PCB5Therm5Temp(v float64) *BMSMaster_PCBsTherm5Temp
+func (m *BMSMaster_PCBsTherm5Temp) RawBMSMaster_PCB5Therm5Temp() uint8
+func (m *BMSMaster_PCBsTherm5Temp) SetRawBMSMaster_PCB5Therm5Temp(v uint8) *BMSMaster_PCBsTherm5Temp
+
+// BMSMaster_PCB6Therm5Temp: bity 40|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm5Temp) BMSMaster_PCB6Therm5Temp() float64
+func (m *BMSMaster_PCBsTherm5Temp) SetBMSMaster_PCB6Therm5Temp(v float64) *BMSMaster_PCBsTherm5Temp
+func (m *BMSMaster_PCBsTherm5Temp) RawBMSMaster_PCB6Therm5Temp() uint8
+func (m *BMSMaster_PCBsTherm5Temp) SetRawBMSMaster_PCB6Therm5Temp(v uint8) *BMSMaster_PCBsTherm5Temp
+
+// BMSMaster_PCB7Therm5Temp: bity 48|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm5Temp) BMSMaster_PCB7Therm5Temp() float64
+func (m *BMSMaster_PCBsTherm5Temp) SetBMSMaster_PCB7Therm5Temp(v float64) *BMSMaster_PCBsTherm5Temp
+func (m *BMSMaster_PCBsTherm5Temp) RawBMSMaster_PCB7Therm5Temp() uint8
+func (m *BMSMaster_PCBsTherm5Temp) SetRawBMSMaster_PCB7Therm5Temp(v uint8) *BMSMaster_PCBsTherm5Temp
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_PCBsTherm6Temp</code> · 0x088 · std · DLC 7 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_PCB1Therm6Temp: bity 0|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm6Temp) BMSMaster_PCB1Therm6Temp() float64
+func (m *BMSMaster_PCBsTherm6Temp) SetBMSMaster_PCB1Therm6Temp(v float64) *BMSMaster_PCBsTherm6Temp
+func (m *BMSMaster_PCBsTherm6Temp) RawBMSMaster_PCB1Therm6Temp() uint8
+func (m *BMSMaster_PCBsTherm6Temp) SetRawBMSMaster_PCB1Therm6Temp(v uint8) *BMSMaster_PCBsTherm6Temp
+
+// BMSMaster_PCB2Therm6Temp: bity 8|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm6Temp) BMSMaster_PCB2Therm6Temp() float64
+func (m *BMSMaster_PCBsTherm6Temp) SetBMSMaster_PCB2Therm6Temp(v float64) *BMSMaster_PCBsTherm6Temp
+func (m *BMSMaster_PCBsTherm6Temp) RawBMSMaster_PCB2Therm6Temp() uint8
+func (m *BMSMaster_PCBsTherm6Temp) SetRawBMSMaster_PCB2Therm6Temp(v uint8) *BMSMaster_PCBsTherm6Temp
+
+// BMSMaster_PCB3Therm6Temp: bity 16|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm6Temp) BMSMaster_PCB3Therm6Temp() float64
+func (m *BMSMaster_PCBsTherm6Temp) SetBMSMaster_PCB3Therm6Temp(v float64) *BMSMaster_PCBsTherm6Temp
+func (m *BMSMaster_PCBsTherm6Temp) RawBMSMaster_PCB3Therm6Temp() uint8
+func (m *BMSMaster_PCBsTherm6Temp) SetRawBMSMaster_PCB3Therm6Temp(v uint8) *BMSMaster_PCBsTherm6Temp
+
+// BMSMaster_PCB4Therm6Temp: bity 24|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm6Temp) BMSMaster_PCB4Therm6Temp() float64
+func (m *BMSMaster_PCBsTherm6Temp) SetBMSMaster_PCB4Therm6Temp(v float64) *BMSMaster_PCBsTherm6Temp
+func (m *BMSMaster_PCBsTherm6Temp) RawBMSMaster_PCB4Therm6Temp() uint8
+func (m *BMSMaster_PCBsTherm6Temp) SetRawBMSMaster_PCB4Therm6Temp(v uint8) *BMSMaster_PCBsTherm6Temp
+
+// BMSMaster_PCB5Therm6Temp: bity 32|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm6Temp) BMSMaster_PCB5Therm6Temp() float64
+func (m *BMSMaster_PCBsTherm6Temp) SetBMSMaster_PCB5Therm6Temp(v float64) *BMSMaster_PCBsTherm6Temp
+func (m *BMSMaster_PCBsTherm6Temp) RawBMSMaster_PCB5Therm6Temp() uint8
+func (m *BMSMaster_PCBsTherm6Temp) SetRawBMSMaster_PCB5Therm6Temp(v uint8) *BMSMaster_PCBsTherm6Temp
+
+// BMSMaster_PCB6Therm6Temp: bity 40|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm6Temp) BMSMaster_PCB6Therm6Temp() float64
+func (m *BMSMaster_PCBsTherm6Temp) SetBMSMaster_PCB6Therm6Temp(v float64) *BMSMaster_PCBsTherm6Temp
+func (m *BMSMaster_PCBsTherm6Temp) RawBMSMaster_PCB6Therm6Temp() uint8
+func (m *BMSMaster_PCBsTherm6Temp) SetRawBMSMaster_PCB6Therm6Temp(v uint8) *BMSMaster_PCBsTherm6Temp
+
+// BMSMaster_PCB7Therm6Temp: bity 48|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm6Temp) BMSMaster_PCB7Therm6Temp() float64
+func (m *BMSMaster_PCBsTherm6Temp) SetBMSMaster_PCB7Therm6Temp(v float64) *BMSMaster_PCBsTherm6Temp
+func (m *BMSMaster_PCBsTherm6Temp) RawBMSMaster_PCB7Therm6Temp() uint8
+func (m *BMSMaster_PCBsTherm6Temp) SetRawBMSMaster_PCB7Therm6Temp(v uint8) *BMSMaster_PCBsTherm6Temp
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_PCBsTherm7Temp</code> · 0x089 · std · DLC 7 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_PCB1Therm7Temp: bity 0|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm7Temp) BMSMaster_PCB1Therm7Temp() float64
+func (m *BMSMaster_PCBsTherm7Temp) SetBMSMaster_PCB1Therm7Temp(v float64) *BMSMaster_PCBsTherm7Temp
+func (m *BMSMaster_PCBsTherm7Temp) RawBMSMaster_PCB1Therm7Temp() uint8
+func (m *BMSMaster_PCBsTherm7Temp) SetRawBMSMaster_PCB1Therm7Temp(v uint8) *BMSMaster_PCBsTherm7Temp
+
+// BMSMaster_PCB2Therm7Temp: bity 8|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm7Temp) BMSMaster_PCB2Therm7Temp() float64
+func (m *BMSMaster_PCBsTherm7Temp) SetBMSMaster_PCB2Therm7Temp(v float64) *BMSMaster_PCBsTherm7Temp
+func (m *BMSMaster_PCBsTherm7Temp) RawBMSMaster_PCB2Therm7Temp() uint8
+func (m *BMSMaster_PCBsTherm7Temp) SetRawBMSMaster_PCB2Therm7Temp(v uint8) *BMSMaster_PCBsTherm7Temp
+
+// BMSMaster_PCB3Therm7Temp: bity 16|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm7Temp) BMSMaster_PCB3Therm7Temp() float64
+func (m *BMSMaster_PCBsTherm7Temp) SetBMSMaster_PCB3Therm7Temp(v float64) *BMSMaster_PCBsTherm7Temp
+func (m *BMSMaster_PCBsTherm7Temp) RawBMSMaster_PCB3Therm7Temp() uint8
+func (m *BMSMaster_PCBsTherm7Temp) SetRawBMSMaster_PCB3Therm7Temp(v uint8) *BMSMaster_PCBsTherm7Temp
+
+// BMSMaster_PCB4Therm7Temp: bity 24|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm7Temp) BMSMaster_PCB4Therm7Temp() float64
+func (m *BMSMaster_PCBsTherm7Temp) SetBMSMaster_PCB4Therm7Temp(v float64) *BMSMaster_PCBsTherm7Temp
+func (m *BMSMaster_PCBsTherm7Temp) RawBMSMaster_PCB4Therm7Temp() uint8
+func (m *BMSMaster_PCBsTherm7Temp) SetRawBMSMaster_PCB4Therm7Temp(v uint8) *BMSMaster_PCBsTherm7Temp
+
+// BMSMaster_PCB5Therm7Temp: bity 32|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm7Temp) BMSMaster_PCB5Therm7Temp() float64
+func (m *BMSMaster_PCBsTherm7Temp) SetBMSMaster_PCB5Therm7Temp(v float64) *BMSMaster_PCBsTherm7Temp
+func (m *BMSMaster_PCBsTherm7Temp) RawBMSMaster_PCB5Therm7Temp() uint8
+func (m *BMSMaster_PCBsTherm7Temp) SetRawBMSMaster_PCB5Therm7Temp(v uint8) *BMSMaster_PCBsTherm7Temp
+
+// BMSMaster_PCB6Therm7Temp: bity 40|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm7Temp) BMSMaster_PCB6Therm7Temp() float64
+func (m *BMSMaster_PCBsTherm7Temp) SetBMSMaster_PCB6Therm7Temp(v float64) *BMSMaster_PCBsTherm7Temp
+func (m *BMSMaster_PCBsTherm7Temp) RawBMSMaster_PCB6Therm7Temp() uint8
+func (m *BMSMaster_PCBsTherm7Temp) SetRawBMSMaster_PCB6Therm7Temp(v uint8) *BMSMaster_PCBsTherm7Temp
+
+// BMSMaster_PCB7Therm7Temp: bity 48|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm7Temp) BMSMaster_PCB7Therm7Temp() float64
+func (m *BMSMaster_PCBsTherm7Temp) SetBMSMaster_PCB7Therm7Temp(v float64) *BMSMaster_PCBsTherm7Temp
+func (m *BMSMaster_PCBsTherm7Temp) RawBMSMaster_PCB7Therm7Temp() uint8
+func (m *BMSMaster_PCBsTherm7Temp) SetRawBMSMaster_PCB7Therm7Temp(v uint8) *BMSMaster_PCBsTherm7Temp
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_PCBsTherm8Temp</code> · 0x08A · std · DLC 7 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_PCB1Therm8Temp: bity 0|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm8Temp) BMSMaster_PCB1Therm8Temp() float64
+func (m *BMSMaster_PCBsTherm8Temp) SetBMSMaster_PCB1Therm8Temp(v float64) *BMSMaster_PCBsTherm8Temp
+func (m *BMSMaster_PCBsTherm8Temp) RawBMSMaster_PCB1Therm8Temp() uint8
+func (m *BMSMaster_PCBsTherm8Temp) SetRawBMSMaster_PCB1Therm8Temp(v uint8) *BMSMaster_PCBsTherm8Temp
+
+// BMSMaster_PCB2Therm8Temp: bity 8|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm8Temp) BMSMaster_PCB2Therm8Temp() float64
+func (m *BMSMaster_PCBsTherm8Temp) SetBMSMaster_PCB2Therm8Temp(v float64) *BMSMaster_PCBsTherm8Temp
+func (m *BMSMaster_PCBsTherm8Temp) RawBMSMaster_PCB2Therm8Temp() uint8
+func (m *BMSMaster_PCBsTherm8Temp) SetRawBMSMaster_PCB2Therm8Temp(v uint8) *BMSMaster_PCBsTherm8Temp
+
+// BMSMaster_PCB3Therm8Temp: bity 16|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm8Temp) BMSMaster_PCB3Therm8Temp() float64
+func (m *BMSMaster_PCBsTherm8Temp) SetBMSMaster_PCB3Therm8Temp(v float64) *BMSMaster_PCBsTherm8Temp
+func (m *BMSMaster_PCBsTherm8Temp) RawBMSMaster_PCB3Therm8Temp() uint8
+func (m *BMSMaster_PCBsTherm8Temp) SetRawBMSMaster_PCB3Therm8Temp(v uint8) *BMSMaster_PCBsTherm8Temp
+
+// BMSMaster_PCB4Therm8Temp: bity 24|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm8Temp) BMSMaster_PCB4Therm8Temp() float64
+func (m *BMSMaster_PCBsTherm8Temp) SetBMSMaster_PCB4Therm8Temp(v float64) *BMSMaster_PCBsTherm8Temp
+func (m *BMSMaster_PCBsTherm8Temp) RawBMSMaster_PCB4Therm8Temp() uint8
+func (m *BMSMaster_PCBsTherm8Temp) SetRawBMSMaster_PCB4Therm8Temp(v uint8) *BMSMaster_PCBsTherm8Temp
+
+// BMSMaster_PCB5Therm8Temp: bity 32|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm8Temp) BMSMaster_PCB5Therm8Temp() float64
+func (m *BMSMaster_PCBsTherm8Temp) SetBMSMaster_PCB5Therm8Temp(v float64) *BMSMaster_PCBsTherm8Temp
+func (m *BMSMaster_PCBsTherm8Temp) RawBMSMaster_PCB5Therm8Temp() uint8
+func (m *BMSMaster_PCBsTherm8Temp) SetRawBMSMaster_PCB5Therm8Temp(v uint8) *BMSMaster_PCBsTherm8Temp
+
+// BMSMaster_PCB6Therm8Temp: bity 40|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm8Temp) BMSMaster_PCB6Therm8Temp() float64
+func (m *BMSMaster_PCBsTherm8Temp) SetBMSMaster_PCB6Therm8Temp(v float64) *BMSMaster_PCBsTherm8Temp
+func (m *BMSMaster_PCBsTherm8Temp) RawBMSMaster_PCB6Therm8Temp() uint8
+func (m *BMSMaster_PCBsTherm8Temp) SetRawBMSMaster_PCB6Therm8Temp(v uint8) *BMSMaster_PCBsTherm8Temp
+
+// BMSMaster_PCB7Therm8Temp: bity 48|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm8Temp) BMSMaster_PCB7Therm8Temp() float64
+func (m *BMSMaster_PCBsTherm8Temp) SetBMSMaster_PCB7Therm8Temp(v float64) *BMSMaster_PCBsTherm8Temp
+func (m *BMSMaster_PCBsTherm8Temp) RawBMSMaster_PCB7Therm8Temp() uint8
+func (m *BMSMaster_PCBsTherm8Temp) SetRawBMSMaster_PCB7Therm8Temp(v uint8) *BMSMaster_PCBsTherm8Temp
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_PCBsTherm9Temp</code> · 0x08B · std · DLC 7 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_PCB1Therm9Temp: bity 0|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm9Temp) BMSMaster_PCB1Therm9Temp() float64
+func (m *BMSMaster_PCBsTherm9Temp) SetBMSMaster_PCB1Therm9Temp(v float64) *BMSMaster_PCBsTherm9Temp
+func (m *BMSMaster_PCBsTherm9Temp) RawBMSMaster_PCB1Therm9Temp() uint8
+func (m *BMSMaster_PCBsTherm9Temp) SetRawBMSMaster_PCB1Therm9Temp(v uint8) *BMSMaster_PCBsTherm9Temp
+
+// BMSMaster_PCB2Therm9Temp: bity 8|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm9Temp) BMSMaster_PCB2Therm9Temp() float64
+func (m *BMSMaster_PCBsTherm9Temp) SetBMSMaster_PCB2Therm9Temp(v float64) *BMSMaster_PCBsTherm9Temp
+func (m *BMSMaster_PCBsTherm9Temp) RawBMSMaster_PCB2Therm9Temp() uint8
+func (m *BMSMaster_PCBsTherm9Temp) SetRawBMSMaster_PCB2Therm9Temp(v uint8) *BMSMaster_PCBsTherm9Temp
+
+// BMSMaster_PCB3Therm9Temp: bity 16|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm9Temp) BMSMaster_PCB3Therm9Temp() float64
+func (m *BMSMaster_PCBsTherm9Temp) SetBMSMaster_PCB3Therm9Temp(v float64) *BMSMaster_PCBsTherm9Temp
+func (m *BMSMaster_PCBsTherm9Temp) RawBMSMaster_PCB3Therm9Temp() uint8
+func (m *BMSMaster_PCBsTherm9Temp) SetRawBMSMaster_PCB3Therm9Temp(v uint8) *BMSMaster_PCBsTherm9Temp
+
+// BMSMaster_PCB4Therm9Temp: bity 24|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm9Temp) BMSMaster_PCB4Therm9Temp() float64
+func (m *BMSMaster_PCBsTherm9Temp) SetBMSMaster_PCB4Therm9Temp(v float64) *BMSMaster_PCBsTherm9Temp
+func (m *BMSMaster_PCBsTherm9Temp) RawBMSMaster_PCB4Therm9Temp() uint8
+func (m *BMSMaster_PCBsTherm9Temp) SetRawBMSMaster_PCB4Therm9Temp(v uint8) *BMSMaster_PCBsTherm9Temp
+
+// BMSMaster_PCB5Therm9Temp: bity 32|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm9Temp) BMSMaster_PCB5Therm9Temp() float64
+func (m *BMSMaster_PCBsTherm9Temp) SetBMSMaster_PCB5Therm9Temp(v float64) *BMSMaster_PCBsTherm9Temp
+func (m *BMSMaster_PCBsTherm9Temp) RawBMSMaster_PCB5Therm9Temp() uint8
+func (m *BMSMaster_PCBsTherm9Temp) SetRawBMSMaster_PCB5Therm9Temp(v uint8) *BMSMaster_PCBsTherm9Temp
+
+// BMSMaster_PCB6Therm9Temp: bity 40|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm9Temp) BMSMaster_PCB6Therm9Temp() float64
+func (m *BMSMaster_PCBsTherm9Temp) SetBMSMaster_PCB6Therm9Temp(v float64) *BMSMaster_PCBsTherm9Temp
+func (m *BMSMaster_PCBsTherm9Temp) RawBMSMaster_PCB6Therm9Temp() uint8
+func (m *BMSMaster_PCBsTherm9Temp) SetRawBMSMaster_PCB6Therm9Temp(v uint8) *BMSMaster_PCBsTherm9Temp
+
+// BMSMaster_PCB7Therm9Temp: bity 48|8, fiz = raw×0.39216+0, zakres [0, 100], C
+func (m *BMSMaster_PCBsTherm9Temp) BMSMaster_PCB7Therm9Temp() float64
+func (m *BMSMaster_PCBsTherm9Temp) SetBMSMaster_PCB7Therm9Temp(v float64) *BMSMaster_PCBsTherm9Temp
+func (m *BMSMaster_PCBsTherm9Temp) RawBMSMaster_PCB7Therm9Temp() uint8
+func (m *BMSMaster_PCBsTherm9Temp) SetRawBMSMaster_PCB7Therm9Temp(v uint8) *BMSMaster_PCBsTherm9Temp
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_JK_Pack</code> · 0x08C · std · DLC 8 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_JK_PackVoltage: bity 0|16, fiz = raw×0.01+0, zakres [0, 100], V
+func (m *BMSMaster_JK_Pack) BMSMaster_JK_PackVoltage() float64
+func (m *BMSMaster_JK_Pack) SetBMSMaster_JK_PackVoltage(v float64) *BMSMaster_JK_Pack
+func (m *BMSMaster_JK_Pack) RawBMSMaster_JK_PackVoltage() uint16
+func (m *BMSMaster_JK_Pack) SetRawBMSMaster_JK_PackVoltage(v uint16) *BMSMaster_JK_Pack
+
+// BMSMaster_JK_PackCurrent: bity 16|16, fiz = raw×0.1+0, zakres [-350, 350], A
+// Pack current as reported by the JK BMS internal shunt. SIGN CONVENTION: positive = charging, negative = discharging - the JK protocol's own sign, passed through unaltered, and the same as BMSMaster_MasterBatteryCurrent.
+func (m *BMSMaster_JK_Pack) BMSMaster_JK_PackCurrent() float64
+func (m *BMSMaster_JK_Pack) SetBMSMaster_JK_PackCurrent(v float64) *BMSMaster_JK_Pack
+func (m *BMSMaster_JK_Pack) RawBMSMaster_JK_PackCurrent() int16
+func (m *BMSMaster_JK_Pack) SetRawBMSMaster_JK_PackCurrent(v int16) *BMSMaster_JK_Pack
+
+// BMSMaster_JK_SOC: bity 32|8, zakres [0, 100], %
+func (m *BMSMaster_JK_Pack) BMSMaster_JK_SOC() float64
+func (m *BMSMaster_JK_Pack) SetBMSMaster_JK_SOC(v float64) *BMSMaster_JK_Pack
+func (m *BMSMaster_JK_Pack) RawBMSMaster_JK_SOC() uint8
+func (m *BMSMaster_JK_Pack) SetRawBMSMaster_JK_SOC(v uint8) *BMSMaster_JK_Pack
+
+// BMSMaster_JK_SOH: bity 40|8, zakres [0, 100], %
+func (m *BMSMaster_JK_Pack) BMSMaster_JK_SOH() float64
+func (m *BMSMaster_JK_Pack) SetBMSMaster_JK_SOH(v float64) *BMSMaster_JK_Pack
+func (m *BMSMaster_JK_Pack) RawBMSMaster_JK_SOH() uint8
+func (m *BMSMaster_JK_Pack) SetRawBMSMaster_JK_SOH(v uint8) *BMSMaster_JK_Pack
+
+// BMSMaster_JK_StatusFlags: bity 48|8
+func (m *BMSMaster_JK_Pack) BMSMaster_JK_StatusFlags() uint8
+func (m *BMSMaster_JK_Pack) SetBMSMaster_JK_StatusFlags(v uint8) *BMSMaster_JK_Pack
+
+// BMSMaster_JK_ModeFlags: bity 56|8
+func (m *BMSMaster_JK_Pack) BMSMaster_JK_ModeFlags() uint8
+func (m *BMSMaster_JK_Pack) SetBMSMaster_JK_ModeFlags(v uint8) *BMSMaster_JK_Pack
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_JK_Cells_1_4</code> · 0x08D · std · DLC 8 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_JK_Cell1_mV: bity 0|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_1_4) BMSMaster_JK_Cell1_mV() float64
+func (m *BMSMaster_JK_Cells_1_4) SetBMSMaster_JK_Cell1_mV(v float64) *BMSMaster_JK_Cells_1_4
+func (m *BMSMaster_JK_Cells_1_4) RawBMSMaster_JK_Cell1_mV() uint16
+func (m *BMSMaster_JK_Cells_1_4) SetRawBMSMaster_JK_Cell1_mV(v uint16) *BMSMaster_JK_Cells_1_4
+
+// BMSMaster_JK_Cell2_mV: bity 16|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_1_4) BMSMaster_JK_Cell2_mV() float64
+func (m *BMSMaster_JK_Cells_1_4) SetBMSMaster_JK_Cell2_mV(v float64) *BMSMaster_JK_Cells_1_4
+func (m *BMSMaster_JK_Cells_1_4) RawBMSMaster_JK_Cell2_mV() uint16
+func (m *BMSMaster_JK_Cells_1_4) SetRawBMSMaster_JK_Cell2_mV(v uint16) *BMSMaster_JK_Cells_1_4
+
+// BMSMaster_JK_Cell3_mV: bity 32|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_1_4) BMSMaster_JK_Cell3_mV() float64
+func (m *BMSMaster_JK_Cells_1_4) SetBMSMaster_JK_Cell3_mV(v float64) *BMSMaster_JK_Cells_1_4
+func (m *BMSMaster_JK_Cells_1_4) RawBMSMaster_JK_Cell3_mV() uint16
+func (m *BMSMaster_JK_Cells_1_4) SetRawBMSMaster_JK_Cell3_mV(v uint16) *BMSMaster_JK_Cells_1_4
+
+// BMSMaster_JK_Cell4_mV: bity 48|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_1_4) BMSMaster_JK_Cell4_mV() float64
+func (m *BMSMaster_JK_Cells_1_4) SetBMSMaster_JK_Cell4_mV(v float64) *BMSMaster_JK_Cells_1_4
+func (m *BMSMaster_JK_Cells_1_4) RawBMSMaster_JK_Cell4_mV() uint16
+func (m *BMSMaster_JK_Cells_1_4) SetRawBMSMaster_JK_Cell4_mV(v uint16) *BMSMaster_JK_Cells_1_4
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_JK_Cells_5_8</code> · 0x08E · std · DLC 8 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_JK_Cell5_mV: bity 0|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_5_8) BMSMaster_JK_Cell5_mV() float64
+func (m *BMSMaster_JK_Cells_5_8) SetBMSMaster_JK_Cell5_mV(v float64) *BMSMaster_JK_Cells_5_8
+func (m *BMSMaster_JK_Cells_5_8) RawBMSMaster_JK_Cell5_mV() uint16
+func (m *BMSMaster_JK_Cells_5_8) SetRawBMSMaster_JK_Cell5_mV(v uint16) *BMSMaster_JK_Cells_5_8
+
+// BMSMaster_JK_Cell6_mV: bity 16|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_5_8) BMSMaster_JK_Cell6_mV() float64
+func (m *BMSMaster_JK_Cells_5_8) SetBMSMaster_JK_Cell6_mV(v float64) *BMSMaster_JK_Cells_5_8
+func (m *BMSMaster_JK_Cells_5_8) RawBMSMaster_JK_Cell6_mV() uint16
+func (m *BMSMaster_JK_Cells_5_8) SetRawBMSMaster_JK_Cell6_mV(v uint16) *BMSMaster_JK_Cells_5_8
+
+// BMSMaster_JK_Cell7_mV: bity 32|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_5_8) BMSMaster_JK_Cell7_mV() float64
+func (m *BMSMaster_JK_Cells_5_8) SetBMSMaster_JK_Cell7_mV(v float64) *BMSMaster_JK_Cells_5_8
+func (m *BMSMaster_JK_Cells_5_8) RawBMSMaster_JK_Cell7_mV() uint16
+func (m *BMSMaster_JK_Cells_5_8) SetRawBMSMaster_JK_Cell7_mV(v uint16) *BMSMaster_JK_Cells_5_8
+
+// BMSMaster_JK_Cell8_mV: bity 48|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_5_8) BMSMaster_JK_Cell8_mV() float64
+func (m *BMSMaster_JK_Cells_5_8) SetBMSMaster_JK_Cell8_mV(v float64) *BMSMaster_JK_Cells_5_8
+func (m *BMSMaster_JK_Cells_5_8) RawBMSMaster_JK_Cell8_mV() uint16
+func (m *BMSMaster_JK_Cells_5_8) SetRawBMSMaster_JK_Cell8_mV(v uint16) *BMSMaster_JK_Cells_5_8
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_JK_Cells_9_12</code> · 0x08F · std · DLC 8 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_JK_Cell9_mV: bity 0|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_9_12) BMSMaster_JK_Cell9_mV() float64
+func (m *BMSMaster_JK_Cells_9_12) SetBMSMaster_JK_Cell9_mV(v float64) *BMSMaster_JK_Cells_9_12
+func (m *BMSMaster_JK_Cells_9_12) RawBMSMaster_JK_Cell9_mV() uint16
+func (m *BMSMaster_JK_Cells_9_12) SetRawBMSMaster_JK_Cell9_mV(v uint16) *BMSMaster_JK_Cells_9_12
+
+// BMSMaster_JK_Cell10_mV: bity 16|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_9_12) BMSMaster_JK_Cell10_mV() float64
+func (m *BMSMaster_JK_Cells_9_12) SetBMSMaster_JK_Cell10_mV(v float64) *BMSMaster_JK_Cells_9_12
+func (m *BMSMaster_JK_Cells_9_12) RawBMSMaster_JK_Cell10_mV() uint16
+func (m *BMSMaster_JK_Cells_9_12) SetRawBMSMaster_JK_Cell10_mV(v uint16) *BMSMaster_JK_Cells_9_12
+
+// BMSMaster_JK_Cell11_mV: bity 32|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_9_12) BMSMaster_JK_Cell11_mV() float64
+func (m *BMSMaster_JK_Cells_9_12) SetBMSMaster_JK_Cell11_mV(v float64) *BMSMaster_JK_Cells_9_12
+func (m *BMSMaster_JK_Cells_9_12) RawBMSMaster_JK_Cell11_mV() uint16
+func (m *BMSMaster_JK_Cells_9_12) SetRawBMSMaster_JK_Cell11_mV(v uint16) *BMSMaster_JK_Cells_9_12
+
+// BMSMaster_JK_Cell12_mV: bity 48|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_9_12) BMSMaster_JK_Cell12_mV() float64
+func (m *BMSMaster_JK_Cells_9_12) SetBMSMaster_JK_Cell12_mV(v float64) *BMSMaster_JK_Cells_9_12
+func (m *BMSMaster_JK_Cells_9_12) RawBMSMaster_JK_Cell12_mV() uint16
+func (m *BMSMaster_JK_Cells_9_12) SetRawBMSMaster_JK_Cell12_mV(v uint16) *BMSMaster_JK_Cells_9_12
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_JK_Cells_13_16</code> · 0x090 · std · DLC 8 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_JK_Cell13_mV: bity 0|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_13_16) BMSMaster_JK_Cell13_mV() float64
+func (m *BMSMaster_JK_Cells_13_16) SetBMSMaster_JK_Cell13_mV(v float64) *BMSMaster_JK_Cells_13_16
+func (m *BMSMaster_JK_Cells_13_16) RawBMSMaster_JK_Cell13_mV() uint16
+func (m *BMSMaster_JK_Cells_13_16) SetRawBMSMaster_JK_Cell13_mV(v uint16) *BMSMaster_JK_Cells_13_16
+
+// BMSMaster_JK_Cell14_mV: bity 16|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_13_16) BMSMaster_JK_Cell14_mV() float64
+func (m *BMSMaster_JK_Cells_13_16) SetBMSMaster_JK_Cell14_mV(v float64) *BMSMaster_JK_Cells_13_16
+func (m *BMSMaster_JK_Cells_13_16) RawBMSMaster_JK_Cell14_mV() uint16
+func (m *BMSMaster_JK_Cells_13_16) SetRawBMSMaster_JK_Cell14_mV(v uint16) *BMSMaster_JK_Cells_13_16
+
+// BMSMaster_JK_Cell15_mV: bity 32|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_13_16) BMSMaster_JK_Cell15_mV() float64
+func (m *BMSMaster_JK_Cells_13_16) SetBMSMaster_JK_Cell15_mV(v float64) *BMSMaster_JK_Cells_13_16
+func (m *BMSMaster_JK_Cells_13_16) RawBMSMaster_JK_Cell15_mV() uint16
+func (m *BMSMaster_JK_Cells_13_16) SetRawBMSMaster_JK_Cell15_mV(v uint16) *BMSMaster_JK_Cells_13_16
+
+// BMSMaster_JK_Cell16_mV: bity 48|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_13_16) BMSMaster_JK_Cell16_mV() float64
+func (m *BMSMaster_JK_Cells_13_16) SetBMSMaster_JK_Cell16_mV(v float64) *BMSMaster_JK_Cells_13_16
+func (m *BMSMaster_JK_Cells_13_16) RawBMSMaster_JK_Cell16_mV() uint16
+func (m *BMSMaster_JK_Cells_13_16) SetRawBMSMaster_JK_Cell16_mV(v uint16) *BMSMaster_JK_Cells_13_16
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_JK_Cells_17_20</code> · 0x091 · std · DLC 8 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_JK_Cell17_mV: bity 0|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_17_20) BMSMaster_JK_Cell17_mV() float64
+func (m *BMSMaster_JK_Cells_17_20) SetBMSMaster_JK_Cell17_mV(v float64) *BMSMaster_JK_Cells_17_20
+func (m *BMSMaster_JK_Cells_17_20) RawBMSMaster_JK_Cell17_mV() uint16
+func (m *BMSMaster_JK_Cells_17_20) SetRawBMSMaster_JK_Cell17_mV(v uint16) *BMSMaster_JK_Cells_17_20
+
+// BMSMaster_JK_Cell18_mV: bity 16|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_17_20) BMSMaster_JK_Cell18_mV() float64
+func (m *BMSMaster_JK_Cells_17_20) SetBMSMaster_JK_Cell18_mV(v float64) *BMSMaster_JK_Cells_17_20
+func (m *BMSMaster_JK_Cells_17_20) RawBMSMaster_JK_Cell18_mV() uint16
+func (m *BMSMaster_JK_Cells_17_20) SetRawBMSMaster_JK_Cell18_mV(v uint16) *BMSMaster_JK_Cells_17_20
+
+// BMSMaster_JK_Cell19_mV: bity 32|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_17_20) BMSMaster_JK_Cell19_mV() float64
+func (m *BMSMaster_JK_Cells_17_20) SetBMSMaster_JK_Cell19_mV(v float64) *BMSMaster_JK_Cells_17_20
+func (m *BMSMaster_JK_Cells_17_20) RawBMSMaster_JK_Cell19_mV() uint16
+func (m *BMSMaster_JK_Cells_17_20) SetRawBMSMaster_JK_Cell19_mV(v uint16) *BMSMaster_JK_Cells_17_20
+
+// BMSMaster_JK_Cell20_mV: bity 48|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_17_20) BMSMaster_JK_Cell20_mV() float64
+func (m *BMSMaster_JK_Cells_17_20) SetBMSMaster_JK_Cell20_mV(v float64) *BMSMaster_JK_Cells_17_20
+func (m *BMSMaster_JK_Cells_17_20) RawBMSMaster_JK_Cell20_mV() uint16
+func (m *BMSMaster_JK_Cells_17_20) SetRawBMSMaster_JK_Cell20_mV(v uint16) *BMSMaster_JK_Cells_17_20
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_JK_Cells_21</code> · 0x092 · std · DLC 2 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_JK_Cell21_mV: bity 0|16, zakres [0, 5000], mV
+func (m *BMSMaster_JK_Cells_21) BMSMaster_JK_Cell21_mV() float64
+func (m *BMSMaster_JK_Cells_21) SetBMSMaster_JK_Cell21_mV(v float64) *BMSMaster_JK_Cells_21
+func (m *BMSMaster_JK_Cells_21) RawBMSMaster_JK_Cell21_mV() uint16
+func (m *BMSMaster_JK_Cells_21) SetRawBMSMaster_JK_Cell21_mV(v uint16) *BMSMaster_JK_Cells_21
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_JK_Temp</code> · 0x093 · std · DLC 8 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_JK_InternalTemp: bity 0|8, zakres [-40, 100], C
+func (m *BMSMaster_JK_Temp) BMSMaster_JK_InternalTemp() float64
+func (m *BMSMaster_JK_Temp) SetBMSMaster_JK_InternalTemp(v float64) *BMSMaster_JK_Temp
+func (m *BMSMaster_JK_Temp) RawBMSMaster_JK_InternalTemp() int8
+func (m *BMSMaster_JK_Temp) SetRawBMSMaster_JK_InternalTemp(v int8) *BMSMaster_JK_Temp
+
+// BMSMaster_JK_ContactorTemp: bity 8|8, zakres [-40, 100], C
+func (m *BMSMaster_JK_Temp) BMSMaster_JK_ContactorTemp() float64
+func (m *BMSMaster_JK_Temp) SetBMSMaster_JK_ContactorTemp(v float64) *BMSMaster_JK_Temp
+func (m *BMSMaster_JK_Temp) RawBMSMaster_JK_ContactorTemp() int8
+func (m *BMSMaster_JK_Temp) SetRawBMSMaster_JK_ContactorTemp(v int8) *BMSMaster_JK_Temp
+
+// BMSMaster_JK_ControlBowlTemp: bity 16|8, zakres [-40, 100], C
+func (m *BMSMaster_JK_Temp) BMSMaster_JK_ControlBowlTemp() float64
+func (m *BMSMaster_JK_Temp) SetBMSMaster_JK_ControlBowlTemp(v float64) *BMSMaster_JK_Temp
+func (m *BMSMaster_JK_Temp) RawBMSMaster_JK_ControlBowlTemp() int8
+func (m *BMSMaster_JK_Temp) SetRawBMSMaster_JK_ControlBowlTemp(v int8) *BMSMaster_JK_Temp
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_JK_CycleStats</code> · 0x094 · std · DLC 8 · BMSMaster · co 1s</summary>
+
+```go
+// BMSMaster_JK_Cycles: bity 0|16
+func (m *BMSMaster_JK_CycleStats) BMSMaster_JK_Cycles() uint16
+func (m *BMSMaster_JK_CycleStats) SetBMSMaster_JK_Cycles(v uint16) *BMSMaster_JK_CycleStats
+
+// BMSMaster_JK_CellCount: bity 16|8, zakres [0, 32]
+func (m *BMSMaster_JK_CycleStats) BMSMaster_JK_CellCount() float64
+func (m *BMSMaster_JK_CycleStats) SetBMSMaster_JK_CellCount(v float64) *BMSMaster_JK_CycleStats
+func (m *BMSMaster_JK_CycleStats) RawBMSMaster_JK_CellCount() uint8
+func (m *BMSMaster_JK_CycleStats) SetRawBMSMaster_JK_CellCount(v uint8) *BMSMaster_JK_CycleStats
+```
+
+</details>
+
+<details>
+<summary><code>BMSMaster_END</code> · 0x09F · std · DLC 8 · BMSMaster · co 1s</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>EngineLeft_STATIC_EMCY</code> · 0x0A6 · std · DLC 8 · EngineLeft</summary>
+
+```go
+// LeftMotorErrorMsg: bity 0|8
+// manual p.214
+func (m *EngineLeft_STATIC_EMCY) LeftMotorErrorMsg() uint8
+func (m *EngineLeft_STATIC_EMCY) SetLeftMotorErrorMsg(v uint8) *EngineLeft_STATIC_EMCY
+```
+
+</details>
+
+<details>
+<summary><code>EngineRight_STATIC_EMCY</code> · 0x0A7 · std · DLC 8 · EngineRight</summary>
+
+```go
+// RightMotorErrorMsg: bity 0|8
+// manual p.214
+func (m *EngineRight_STATIC_EMCY) RightMotorErrorMsg() uint8
+func (m *EngineRight_STATIC_EMCY) SetRightMotorErrorMsg(v uint8) *EngineRight_STATIC_EMCY
+```
+
+</details>
+
+<details>
+<summary><code>RCD_STATIC_NODE</code> · 0x0C0 · std · DLC 8 · RCD · co 2s</summary>
+
+```go
+// Error_Code: bity 0|16
+func (m *RCD_STATIC_NODE) Error_Code() uint16
+func (m *RCD_STATIC_NODE) SetError_Code(v uint16) *RCD_STATIC_NODE
+
+// Reserved: bity 16|4
+func (m *RCD_STATIC_NODE) Reserved() uint8
+func (m *RCD_STATIC_NODE) SetReserved(v uint8) *RCD_STATIC_NODE
+
+// Severity: bity 20|3
+func (m *RCD_STATIC_NODE) Severity() uint8
+func (m *RCD_STATIC_NODE) SetSeverity(v uint8) *RCD_STATIC_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *RCD_STATIC_NODE) Node_Execution_Halted() bool
+func (m *RCD_STATIC_NODE) SetNode_Execution_Halted(v bool) *RCD_STATIC_NODE
+
+// Error_Sprecific_Data: bity 24|40
+func (m *RCD_STATIC_NODE) Error_Sprecific_Data() uint64
+func (m *RCD_STATIC_NODE) SetError_Sprecific_Data(v uint64) *RCD_STATIC_NODE
+```
+
+</details>
+
+<details>
+<summary><code>RCD_Status</code> · 0x0C1 · std · DLC 8 · RCD · co 1s</summary>
+
+```go
+// ChargingPortStatus: bity 0|2
+func (m *RCD_Status) ChargingPortStatus() RCD_Status_ChargingPortStatus
+func (m *RCD_Status) SetChargingPortStatus(v RCD_Status_ChargingPortStatus) *RCD_Status
+```
+
+```go
+type RCD_Status_ChargingPortStatus uint8
+
+const (
+	RCD_Status_ChargingPortStatus_Disconnected RCD_Status_ChargingPortStatus = 0
+	RCD_Status_ChargingPortStatus_Connected    RCD_Status_ChargingPortStatus = 1
+	RCD_Status_ChargingPortStatus_Charging     RCD_Status_ChargingPortStatus = 2
+)
+```
+
+</details>
+
+<details>
+<summary><code>RCD_STATIC_END</code> · 0x0DF · std · DLC 8 · RCD</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>EngineLeft_STATIC_TPDO1</code> · 0x1A6 · std · DLC 8 · EngineLeft</summary>
+
+```go
+// LeftMotorRPM: bity 0|16, zakres [-30000, 30000], rpm
+func (m *EngineLeft_STATIC_TPDO1) LeftMotorRPM() float64
+func (m *EngineLeft_STATIC_TPDO1) SetLeftMotorRPM(v float64) *EngineLeft_STATIC_TPDO1
+func (m *EngineLeft_STATIC_TPDO1) RawLeftMotorRPM() int16
+func (m *EngineLeft_STATIC_TPDO1) SetRawLeftMotorRPM(v int16) *EngineLeft_STATIC_TPDO1
+
+// LeftMotorCurrent: bity 16|16, fiz = raw×0.1+0, zakres [-32768, 32767], A
+func (m *EngineLeft_STATIC_TPDO1) LeftMotorCurrent() float64
+func (m *EngineLeft_STATIC_TPDO1) SetLeftMotorCurrent(v float64) *EngineLeft_STATIC_TPDO1
+func (m *EngineLeft_STATIC_TPDO1) RawLeftMotorCurrent() int16
+func (m *EngineLeft_STATIC_TPDO1) SetRawLeftMotorCurrent(v int16) *EngineLeft_STATIC_TPDO1
+
+// LeftMotorVoltage: bity 32|16, fiz = raw×0.01+0, zakres [0, 10500], V
+func (m *EngineLeft_STATIC_TPDO1) LeftMotorVoltage() float64
+func (m *EngineLeft_STATIC_TPDO1) SetLeftMotorVoltage(v float64) *EngineLeft_STATIC_TPDO1
+func (m *EngineLeft_STATIC_TPDO1) RawLeftMotorVoltage() uint16
+func (m *EngineLeft_STATIC_TPDO1) SetRawLeftMotorVoltage(v uint16) *EngineLeft_STATIC_TPDO1
+
+// LeftMotorTorque: bity 48|16, zakres [-500, 500], Nm
+func (m *EngineLeft_STATIC_TPDO1) LeftMotorTorque() float64
+func (m *EngineLeft_STATIC_TPDO1) SetLeftMotorTorque(v float64) *EngineLeft_STATIC_TPDO1
+func (m *EngineLeft_STATIC_TPDO1) RawLeftMotorTorque() int16
+func (m *EngineLeft_STATIC_TPDO1) SetRawLeftMotorTorque(v int16) *EngineLeft_STATIC_TPDO1
+```
+
+</details>
+
+<details>
+<summary><code>EngineRight_STATIC_TPDO1</code> · 0x1A7 · std · DLC 8 · EngineRight</summary>
+
+```go
+// RightMotorRPM: bity 0|16, zakres [-30000, 30000], rpm
+func (m *EngineRight_STATIC_TPDO1) RightMotorRPM() float64
+func (m *EngineRight_STATIC_TPDO1) SetRightMotorRPM(v float64) *EngineRight_STATIC_TPDO1
+func (m *EngineRight_STATIC_TPDO1) RawRightMotorRPM() int16
+func (m *EngineRight_STATIC_TPDO1) SetRawRightMotorRPM(v int16) *EngineRight_STATIC_TPDO1
+
+// RightMotorCurrent: bity 16|16, fiz = raw×0.1+0, zakres [-32768, 32767], A
+func (m *EngineRight_STATIC_TPDO1) RightMotorCurrent() float64
+func (m *EngineRight_STATIC_TPDO1) SetRightMotorCurrent(v float64) *EngineRight_STATIC_TPDO1
+func (m *EngineRight_STATIC_TPDO1) RawRightMotorCurrent() int16
+func (m *EngineRight_STATIC_TPDO1) SetRawRightMotorCurrent(v int16) *EngineRight_STATIC_TPDO1
+
+// RightMotorVoltage: bity 32|16, fiz = raw×0.01+0, zakres [0, 10500], V
+func (m *EngineRight_STATIC_TPDO1) RightMotorVoltage() float64
+func (m *EngineRight_STATIC_TPDO1) SetRightMotorVoltage(v float64) *EngineRight_STATIC_TPDO1
+func (m *EngineRight_STATIC_TPDO1) RawRightMotorVoltage() uint16
+func (m *EngineRight_STATIC_TPDO1) SetRawRightMotorVoltage(v uint16) *EngineRight_STATIC_TPDO1
+
+// RightMotorTorque: bity 48|16, zakres [-500, 500], Nm
+func (m *EngineRight_STATIC_TPDO1) RightMotorTorque() float64
+func (m *EngineRight_STATIC_TPDO1) SetRightMotorTorque(v float64) *EngineRight_STATIC_TPDO1
+func (m *EngineRight_STATIC_TPDO1) RawRightMotorTorque() int16
+func (m *EngineRight_STATIC_TPDO1) SetRawRightMotorTorque(v int16) *EngineRight_STATIC_TPDO1
+```
+
+</details>
+
+<details>
+<summary><code>JETSON_STATIC_NODE</code> · 0x200 · std · DLC 8 · JETSON</summary>
+
+```go
+// Error_Code: bity 0|16
+func (m *JETSON_STATIC_NODE) Error_Code() uint16
+func (m *JETSON_STATIC_NODE) SetError_Code(v uint16) *JETSON_STATIC_NODE
+
+// Reserved: bity 16|4
+func (m *JETSON_STATIC_NODE) Reserved() uint8
+func (m *JETSON_STATIC_NODE) SetReserved(v uint8) *JETSON_STATIC_NODE
+
+// Severity: bity 20|3
+func (m *JETSON_STATIC_NODE) Severity() uint8
+func (m *JETSON_STATIC_NODE) SetSeverity(v uint8) *JETSON_STATIC_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *JETSON_STATIC_NODE) Node_Execution_Halted() bool
+func (m *JETSON_STATIC_NODE) SetNode_Execution_Halted(v bool) *JETSON_STATIC_NODE
+
+// Error_Specific_Data: bity 24|40
+func (m *JETSON_STATIC_NODE) Error_Specific_Data() uint64
+func (m *JETSON_STATIC_NODE) SetError_Specific_Data(v uint64) *JETSON_STATIC_NODE
+```
+
+</details>
+
+<details>
+<summary><code>JETSON_STATIC_ChildMode</code> · 0x201 · std · DLC 1 · JETSON</summary>
+
+```go
+// ThrottleLimiter: bity 0|8, zakres [0, 100]
+func (m *JETSON_STATIC_ChildMode) ThrottleLimiter() float64
+func (m *JETSON_STATIC_ChildMode) SetThrottleLimiter(v float64) *JETSON_STATIC_ChildMode
+func (m *JETSON_STATIC_ChildMode) RawThrottleLimiter() uint8
+func (m *JETSON_STATIC_ChildMode) SetRawThrottleLimiter(v uint8) *JETSON_STATIC_ChildMode
+```
+
+</details>
+
+<details>
+<summary><code>JETSON_STATIC_PedalSensitivity</code> · 0x202 · std · DLC 2 · JETSON</summary>
+
+```go
+// Function_Z: bity 0|16, fiz = raw×0.1+0, zakres [20, 300]
+func (m *JETSON_STATIC_PedalSensitivity) Function_Z() float64
+func (m *JETSON_STATIC_PedalSensitivity) SetFunction_Z(v float64) *JETSON_STATIC_PedalSensitivity
+func (m *JETSON_STATIC_PedalSensitivity) RawFunction_Z() uint16
+func (m *JETSON_STATIC_PedalSensitivity) SetRawFunction_Z(v uint16) *JETSON_STATIC_PedalSensitivity
+```
+
+</details>
+
+<details>
+<summary><code>JETSON_STATIC_TorqueVectoring</code> · 0x203 · std · DLC 1 · JETSON</summary>
+
+```go
+// TorqueVectoringGain: bity 0|8, zakres [0, 100], %
+// Share of the calculated torque vectoring split applied to the rear wheels (0 - open differential, 100 - full split).
+func (m *JETSON_STATIC_TorqueVectoring) TorqueVectoringGain() float64
+func (m *JETSON_STATIC_TorqueVectoring) SetTorqueVectoringGain(v float64) *JETSON_STATIC_TorqueVectoring
+func (m *JETSON_STATIC_TorqueVectoring) RawTorqueVectoringGain() uint8
+func (m *JETSON_STATIC_TorqueVectoring) SetRawTorqueVectoringGain(v uint8) *JETSON_STATIC_TorqueVectoring
+```
+
+</details>
+
+<details>
+<summary><code>JETSON_STATIC_END</code> · 0x21F · std · DLC 8 · JETSON</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>JETSON_STATIC_EngineLeft_RPDO1</code> · 0x226 · std · DLC 8 · JETSON</summary>
+
+```go
+// LeftMotorThrottleComand: bity 0|16
+func (m *JETSON_STATIC_EngineLeft_RPDO1) LeftMotorThrottleComand() int16
+func (m *JETSON_STATIC_EngineLeft_RPDO1) SetLeftMotorThrottleComand(v int16) *JETSON_STATIC_EngineLeft_RPDO1
+```
+
+</details>
+
+<details>
+<summary><code>JETSON_STATIC_EngineRight_RPDO1</code> · 0x227 · std · DLC 8 · JETSON</summary>
+
+```go
+// RightMotorThrottleComand: bity 0|16
+func (m *JETSON_STATIC_EngineRight_RPDO1) RightMotorThrottleComand() int16
+func (m *JETSON_STATIC_EngineRight_RPDO1) SetRightMotorThrottleComand(v int16) *JETSON_STATIC_EngineRight_RPDO1
+```
+
+</details>
+
+<details>
+<summary><code>EngineLeft_STATIC_TPDO2</code> · 0x2A6 · std · DLC 8 · EngineLeft</summary>
+
+```go
+// LeftMotorControllerTemp: bity 0|16, fiz = raw×0.1+0, zakres [-1000, 3000], C
+func (m *EngineLeft_STATIC_TPDO2) LeftMotorControllerTemp() float64
+func (m *EngineLeft_STATIC_TPDO2) SetLeftMotorControllerTemp(v float64) *EngineLeft_STATIC_TPDO2
+func (m *EngineLeft_STATIC_TPDO2) RawLeftMotorControllerTemp() int16
+func (m *EngineLeft_STATIC_TPDO2) SetRawLeftMotorControllerTemp(v int16) *EngineLeft_STATIC_TPDO2
+
+// LeftMotorContactorState: bity 16|8, zakres [0, 10]
+func (m *EngineLeft_STATIC_TPDO2) LeftMotorContactorState() float64
+func (m *EngineLeft_STATIC_TPDO2) SetLeftMotorContactorState(v float64) *EngineLeft_STATIC_TPDO2
+func (m *EngineLeft_STATIC_TPDO2) RawLeftMotorContactorState() uint8
+func (m *EngineLeft_STATIC_TPDO2) SetRawLeftMotorContactorState(v uint8) *EngineLeft_STATIC_TPDO2
+
+// LeftMotorEMBrakeState: bity 24|8, zakres [0, 4]
+func (m *EngineLeft_STATIC_TPDO2) LeftMotorEMBrakeState() float64
+func (m *EngineLeft_STATIC_TPDO2) SetLeftMotorEMBrakeState(v float64) *EngineLeft_STATIC_TPDO2
+func (m *EngineLeft_STATIC_TPDO2) RawLeftMotorEMBrakeState() uint8
+func (m *EngineLeft_STATIC_TPDO2) SetRawLeftMotorEMBrakeState(v uint8) *EngineLeft_STATIC_TPDO2
+```
+
+</details>
+
+<details>
+<summary><code>EngineRight_STATIC_TPDO2</code> · 0x2A7 · std · DLC 8 · EngineRight</summary>
+
+```go
+// RightMotorControllerTemp: bity 0|16, fiz = raw×0.1+0, zakres [-1000, 3000], C
+func (m *EngineRight_STATIC_TPDO2) RightMotorControllerTemp() float64
+func (m *EngineRight_STATIC_TPDO2) SetRightMotorControllerTemp(v float64) *EngineRight_STATIC_TPDO2
+func (m *EngineRight_STATIC_TPDO2) RawRightMotorControllerTemp() int16
+func (m *EngineRight_STATIC_TPDO2) SetRawRightMotorControllerTemp(v int16) *EngineRight_STATIC_TPDO2
+
+// RightMotorContactorState: bity 16|8, zakres [0, 10]
+func (m *EngineRight_STATIC_TPDO2) RightMotorContactorState() float64
+func (m *EngineRight_STATIC_TPDO2) SetRightMotorContactorState(v float64) *EngineRight_STATIC_TPDO2
+func (m *EngineRight_STATIC_TPDO2) RawRightMotorContactorState() uint8
+func (m *EngineRight_STATIC_TPDO2) SetRawRightMotorContactorState(v uint8) *EngineRight_STATIC_TPDO2
+
+// RightMotorEMBrakeState: bity 24|8, zakres [0, 4]
+func (m *EngineRight_STATIC_TPDO2) RightMotorEMBrakeState() float64
+func (m *EngineRight_STATIC_TPDO2) SetRightMotorEMBrakeState(v float64) *EngineRight_STATIC_TPDO2
+func (m *EngineRight_STATIC_TPDO2) RawRightMotorEMBrakeState() uint8
+func (m *EngineRight_STATIC_TPDO2) SetRawRightMotorEMBrakeState(v uint8) *EngineRight_STATIC_TPDO2
+```
+
+</details>
+
+<details>
+<summary><code>SmallBMS_NODE</code> · 0x360 · std · DLC 8 · SmallBMS</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>SmallBMS_END</code> · 0x37F · std · DLC 8 · SmallBMS</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>Dashboard_NODE</code> · 0x3E0 · std · DLC 8 · Dashboard · co 5s</summary>
+
+```go
+// Error_Code: bity 0|16
+func (m *Dashboard_NODE) Error_Code() uint16
+func (m *Dashboard_NODE) SetError_Code(v uint16) *Dashboard_NODE
+
+// Reserved: bity 16|4
+func (m *Dashboard_NODE) Reserved() uint8
+func (m *Dashboard_NODE) SetReserved(v uint8) *Dashboard_NODE
+
+// Severity: bity 20|3
+func (m *Dashboard_NODE) Severity() uint8
+func (m *Dashboard_NODE) SetSeverity(v uint8) *Dashboard_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *Dashboard_NODE) Node_Execution_Halted() bool
+func (m *Dashboard_NODE) SetNode_Execution_Halted(v bool) *Dashboard_NODE
+
+// Error_Specific_Data: bity 24|40
+func (m *Dashboard_NODE) Error_Specific_Data() uint64
+func (m *Dashboard_NODE) SetError_Specific_Data(v uint64) *Dashboard_NODE
+```
+
+</details>
+
+<details>
+<summary><code>Dashboard_Control</code> · 0x3E1 · std · DLC 8 · Dashboard · co 100ms</summary>
+
+```go
+// Absolute_Encoder: bity 0|14, fiz = raw×0.06591796875+540, zakres [-540, 540], deg
+// Validity flag for absolute encoder signal indicating whether the steering position data is correct and usable.
+func (m *Dashboard_Control) Absolute_Encoder() float64
+func (m *Dashboard_Control) SetAbsolute_Encoder(v float64) *Dashboard_Control
+func (m *Dashboard_Control) RawAbsolute_Encoder() uint16
+func (m *Dashboard_Control) SetRawAbsolute_Encoder(v uint16) *Dashboard_Control
+
+// PRND: bity 14|2
+// Gear selector position derived from ADC reading of PRND switch (4 discrete positions).
+func (m *Dashboard_Control) PRND() Dashboard_Control_PRND
+func (m *Dashboard_Control) SetPRND(v Dashboard_Control_PRND) *Dashboard_Control
+
+// Mode: bity 16|1
+func (m *Dashboard_Control) Mode() Dashboard_Control_Mode
+func (m *Dashboard_Control) SetMode(v Dashboard_Control_Mode) *Dashboard_Control
+```
+
+```go
+type Dashboard_Control_PRND uint8
+
+const (
+	Dashboard_Control_PRND_P Dashboard_Control_PRND = 0
+	Dashboard_Control_PRND_R Dashboard_Control_PRND = 1
+	Dashboard_Control_PRND_N Dashboard_Control_PRND = 2
+	Dashboard_Control_PRND_D Dashboard_Control_PRND = 3
+)
+```
+
+```go
+type Dashboard_Control_Mode bool
+
+const (
+	Dashboard_Control_Mode_Normal  Dashboard_Control_Mode = false
+	Dashboard_Control_Mode_Special Dashboard_Control_Mode = true
+)
+```
+
+</details>
+
+<details>
+<summary><code>Dashboard_Lights</code> · 0x3E2 · std · DLC 1 · Dashboard</summary>
+
+```go
+// Headlights: bity 0|3
+func (m *Dashboard_Lights) Headlights() Dashboard_Lights_Headlights
+func (m *Dashboard_Lights) SetHeadlights(v Dashboard_Lights_Headlights) *Dashboard_Lights
+
+// TurnSignal_Left: bity 3|2
+func (m *Dashboard_Lights) TurnSignal_Left() Dashboard_Lights_TurnSignal_Left
+func (m *Dashboard_Lights) SetTurnSignal_Left(v Dashboard_Lights_TurnSignal_Left) *Dashboard_Lights
+
+// TurnSignal_Right: bity 5|2
+func (m *Dashboard_Lights) TurnSignal_Right() Dashboard_Lights_TurnSignal_Right
+func (m *Dashboard_Lights) SetTurnSignal_Right(v Dashboard_Lights_TurnSignal_Right) *Dashboard_Lights
+
+// Emergency: bity 7|1
+func (m *Dashboard_Lights) Emergency() Dashboard_Lights_Emergency
+func (m *Dashboard_Lights) SetEmergency(v Dashboard_Lights_Emergency) *Dashboard_Lights
+```
+
+```go
+type Dashboard_Lights_Headlights uint8
+
+const (
+	Dashboard_Lights_Headlights_OFF       Dashboard_Lights_Headlights = 0
+	Dashboard_Lights_Headlights_AUTO      Dashboard_Lights_Headlights = 1
+	Dashboard_Lights_Headlights_DAY       Dashboard_Lights_Headlights = 2
+	Dashboard_Lights_Headlights_NIGHT     Dashboard_Lights_Headlights = 3
+	Dashboard_Lights_Headlights_HIGHBEAMS Dashboard_Lights_Headlights = 4
+)
+```
+
+```go
+type Dashboard_Lights_TurnSignal_Left uint8
+
+const (
+	Dashboard_Lights_TurnSignal_Left_OFF  Dashboard_Lights_TurnSignal_Left = 0
+	Dashboard_Lights_TurnSignal_Left_ONCE Dashboard_Lights_TurnSignal_Left = 1
+	Dashboard_Lights_TurnSignal_Left_ON   Dashboard_Lights_TurnSignal_Left = 2
+)
+```
+
+```go
+type Dashboard_Lights_TurnSignal_Right uint8
+
+const (
+	Dashboard_Lights_TurnSignal_Right_OFF  Dashboard_Lights_TurnSignal_Right = 0
+	Dashboard_Lights_TurnSignal_Right_ONCE Dashboard_Lights_TurnSignal_Right = 1
+	Dashboard_Lights_TurnSignal_Right_ON   Dashboard_Lights_TurnSignal_Right = 2
+)
+```
+
+```go
+type Dashboard_Lights_Emergency bool
+
+const (
+	Dashboard_Lights_Emergency_OFF Dashboard_Lights_Emergency = false
+	Dashboard_Lights_Emergency_ON  Dashboard_Lights_Emergency = true
+)
+```
+
+</details>
+
+<details>
+<summary><code>Dashboard_Wipers</code> · 0x3E3 · std · DLC 1 · Dashboard</summary>
+
+```go
+// Status: bity 0|3
+func (m *Dashboard_Wipers) Status() Dashboard_Wipers_Status
+func (m *Dashboard_Wipers) SetStatus(v Dashboard_Wipers_Status) *Dashboard_Wipers
+```
+
+```go
+type Dashboard_Wipers_Status uint8
+
+const (
+	Dashboard_Wipers_Status_OFFSerwoopenall         Dashboard_Wipers_Status = 0 // "OFF/Serwo open all"
+	Dashboard_Wipers_Status_ONCE                    Dashboard_Wipers_Status = 1
+	Dashboard_Wipers_Status_INTERVALSerwoopenmotbat Dashboard_Wipers_Status = 2 // "INTERVAL/Serwo open mot/bat"
+	Dashboard_Wipers_Status_LOWSerwoopenmotcab      Dashboard_Wipers_Status = 3 // "LOW/Serwo open mot/cab"
+	Dashboard_Wipers_Status_HIGHSerwocloseall       Dashboard_Wipers_Status = 4 // "HIGH/Serwo close all"
+	Dashboard_Wipers_Status_BACK                    Dashboard_Wipers_Status = 5
+	Dashboard_Wipers_Status_BACKFLUID               Dashboard_Wipers_Status = 6 // "BACK_FLUID"
+	Dashboard_Wipers_Status_FLUID                   Dashboard_Wipers_Status = 7
+)
+```
+
+</details>
+
+<details>
+<summary><code>Dashboard_CC</code> · 0x3E4 · std · DLC 0 · Dashboard</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>Dashboard_END</code> · 0x3FF · std · DLC 0 · Dashboard</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>MPPT_NODE</code> · 0x460 · std · DLC 8 · MPPT</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>MPPT_END</code> · 0x47F · std · DLC 8 · MPPT</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>CoolingBack_NODE</code> · 0x4E0 · std · DLC 8 · CoolingBack</summary>
+
+```go
+// ErrorCode: bity 0|16
+func (m *CoolingBack_NODE) ErrorCode() uint16
+func (m *CoolingBack_NODE) SetErrorCode(v uint16) *CoolingBack_NODE
+
+// Reserved: bity 16|4
+func (m *CoolingBack_NODE) Reserved() uint8
+func (m *CoolingBack_NODE) SetReserved(v uint8) *CoolingBack_NODE
+
+// Severity: bity 20|3
+func (m *CoolingBack_NODE) Severity() uint8
+func (m *CoolingBack_NODE) SetSeverity(v uint8) *CoolingBack_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *CoolingBack_NODE) Node_Execution_Halted() bool
+func (m *CoolingBack_NODE) SetNode_Execution_Halted(v bool) *CoolingBack_NODE
+
+// Error_Specific_Data: bity 24|40
+func (m *CoolingBack_NODE) Error_Specific_Data() uint64
+func (m *CoolingBack_NODE) SetError_Specific_Data(v uint64) *CoolingBack_NODE
+```
+
+</details>
+
+<details>
+<summary><code>CoolingBack_Fan</code> · 0x4E1 · std · DLC 2 · CoolingBack</summary>
+
+```go
+// SpeedF1: bity 0|8, zakres [0, 100]
+func (m *CoolingBack_Fan) SpeedF1() float64
+func (m *CoolingBack_Fan) SetSpeedF1(v float64) *CoolingBack_Fan
+func (m *CoolingBack_Fan) RawSpeedF1() uint8
+func (m *CoolingBack_Fan) SetRawSpeedF1(v uint8) *CoolingBack_Fan
+
+// SpeedF2: bity 8|8, zakres [0, 100]
+func (m *CoolingBack_Fan) SpeedF2() float64
+func (m *CoolingBack_Fan) SetSpeedF2(v float64) *CoolingBack_Fan
+func (m *CoolingBack_Fan) RawSpeedF2() uint8
+func (m *CoolingBack_Fan) SetRawSpeedF2(v uint8) *CoolingBack_Fan
+```
+
+</details>
+
+<details>
+<summary><code>CoolingBack_END</code> · 0x4FF · std · DLC 0 · CoolingBack</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>CoolingLeft_NODE</code> · 0x500 · std · DLC 8 · CoolingLeft</summary>
+
+```go
+// ErrorCode: bity 0|16
+func (m *CoolingLeft_NODE) ErrorCode() uint16
+func (m *CoolingLeft_NODE) SetErrorCode(v uint16) *CoolingLeft_NODE
+
+// Reserved: bity 16|4
+func (m *CoolingLeft_NODE) Reserved() uint8
+func (m *CoolingLeft_NODE) SetReserved(v uint8) *CoolingLeft_NODE
+
+// Severity: bity 20|3
+func (m *CoolingLeft_NODE) Severity() uint8
+func (m *CoolingLeft_NODE) SetSeverity(v uint8) *CoolingLeft_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *CoolingLeft_NODE) Node_Execution_Halted() bool
+func (m *CoolingLeft_NODE) SetNode_Execution_Halted(v bool) *CoolingLeft_NODE
+
+// Error_Specific_Data: bity 24|40
+func (m *CoolingLeft_NODE) Error_Specific_Data() uint64
+func (m *CoolingLeft_NODE) SetError_Specific_Data(v uint64) *CoolingLeft_NODE
+```
+
+</details>
+
+<details>
+<summary><code>CoolingLeft_Sensor</code> · 0x501 · std · DLC 4 · CoolingLeft</summary>
+
+```go
+// Sensor_Temp: bity 0|16, zakres [-40, 80], C
+func (m *CoolingLeft_Sensor) Sensor_Temp() float64
+func (m *CoolingLeft_Sensor) SetSensor_Temp(v float64) *CoolingLeft_Sensor
+func (m *CoolingLeft_Sensor) RawSensor_Temp() int16
+func (m *CoolingLeft_Sensor) SetRawSensor_Temp(v int16) *CoolingLeft_Sensor
+
+// Sensor_RH: bity 16|16, zakres [0, 99.9]
+func (m *CoolingLeft_Sensor) Sensor_RH() float64
+func (m *CoolingLeft_Sensor) SetSensor_RH(v float64) *CoolingLeft_Sensor
+func (m *CoolingLeft_Sensor) RawSensor_RH() uint16
+func (m *CoolingLeft_Sensor) SetRawSensor_RH(v uint16) *CoolingLeft_Sensor
+```
+
+</details>
+
+<details>
+<summary><code>CoolingLeft_Fan</code> · 0x502 · std · DLC 2 · CoolingLeft</summary>
+
+```go
+// SpeedF1: bity 0|8, zakres [0, 100]
+func (m *CoolingLeft_Fan) SpeedF1() float64
+func (m *CoolingLeft_Fan) SetSpeedF1(v float64) *CoolingLeft_Fan
+func (m *CoolingLeft_Fan) RawSpeedF1() uint8
+func (m *CoolingLeft_Fan) SetRawSpeedF1(v uint8) *CoolingLeft_Fan
+
+// SpeedF2: bity 8|8, zakres [0, 100]
+func (m *CoolingLeft_Fan) SpeedF2() float64
+func (m *CoolingLeft_Fan) SetSpeedF2(v float64) *CoolingLeft_Fan
+func (m *CoolingLeft_Fan) RawSpeedF2() uint8
+func (m *CoolingLeft_Fan) SetRawSpeedF2(v uint8) *CoolingLeft_Fan
+```
+
+</details>
+
+<details>
+<summary><code>CoolingLeft_Serwo</code> · 0x503 · std · DLC 2 · CoolingLeft</summary>
+
+```go
+// PosSerwo1: bity 0|8, zakres [0, 100]
+func (m *CoolingLeft_Serwo) PosSerwo1() float64
+func (m *CoolingLeft_Serwo) SetPosSerwo1(v float64) *CoolingLeft_Serwo
+func (m *CoolingLeft_Serwo) RawPosSerwo1() uint8
+func (m *CoolingLeft_Serwo) SetRawPosSerwo1(v uint8) *CoolingLeft_Serwo
+
+// PosSerwo2: bity 8|8, zakres [0, 100]
+func (m *CoolingLeft_Serwo) PosSerwo2() float64
+func (m *CoolingLeft_Serwo) SetPosSerwo2(v float64) *CoolingLeft_Serwo
+func (m *CoolingLeft_Serwo) RawPosSerwo2() uint8
+func (m *CoolingLeft_Serwo) SetRawPosSerwo2(v uint8) *CoolingLeft_Serwo
+```
+
+</details>
+
+<details>
+<summary><code>CoolingLeft_END</code> · 0x51F · std · DLC 0 · CoolingLeft</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>CoolingRight_NODE</code> · 0x520 · std · DLC 8 · CoolingRight</summary>
+
+```go
+// ErrorCode: bity 0|16
+func (m *CoolingRight_NODE) ErrorCode() uint16
+func (m *CoolingRight_NODE) SetErrorCode(v uint16) *CoolingRight_NODE
+
+// Reserved: bity 16|4
+func (m *CoolingRight_NODE) Reserved() uint8
+func (m *CoolingRight_NODE) SetReserved(v uint8) *CoolingRight_NODE
+
+// Severity: bity 20|3
+func (m *CoolingRight_NODE) Severity() uint8
+func (m *CoolingRight_NODE) SetSeverity(v uint8) *CoolingRight_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *CoolingRight_NODE) Node_Execution_Halted() bool
+func (m *CoolingRight_NODE) SetNode_Execution_Halted(v bool) *CoolingRight_NODE
+
+// Error_Specific_Data: bity 24|40
+func (m *CoolingRight_NODE) Error_Specific_Data() uint64
+func (m *CoolingRight_NODE) SetError_Specific_Data(v uint64) *CoolingRight_NODE
+```
+
+</details>
+
+<details>
+<summary><code>CoolingRight_Sensor</code> · 0x521 · std · DLC 4 · CoolingRight</summary>
+
+```go
+// Sensor_Temp: bity 0|16, zakres [-40, 80], C
+func (m *CoolingRight_Sensor) Sensor_Temp() float64
+func (m *CoolingRight_Sensor) SetSensor_Temp(v float64) *CoolingRight_Sensor
+func (m *CoolingRight_Sensor) RawSensor_Temp() int16
+func (m *CoolingRight_Sensor) SetRawSensor_Temp(v int16) *CoolingRight_Sensor
+
+// Sensor_RH: bity 16|16, zakres [0, 99.9]
+func (m *CoolingRight_Sensor) Sensor_RH() float64
+func (m *CoolingRight_Sensor) SetSensor_RH(v float64) *CoolingRight_Sensor
+func (m *CoolingRight_Sensor) RawSensor_RH() uint16
+func (m *CoolingRight_Sensor) SetRawSensor_RH(v uint16) *CoolingRight_Sensor
+```
+
+</details>
+
+<details>
+<summary><code>CoolingRight_Fan</code> · 0x522 · std · DLC 2 · CoolingRight</summary>
+
+```go
+// SpeedF1: bity 0|8, zakres [0, 100]
+func (m *CoolingRight_Fan) SpeedF1() float64
+func (m *CoolingRight_Fan) SetSpeedF1(v float64) *CoolingRight_Fan
+func (m *CoolingRight_Fan) RawSpeedF1() uint8
+func (m *CoolingRight_Fan) SetRawSpeedF1(v uint8) *CoolingRight_Fan
+
+// SpeedF2: bity 8|8, zakres [0, 100]
+func (m *CoolingRight_Fan) SpeedF2() float64
+func (m *CoolingRight_Fan) SetSpeedF2(v float64) *CoolingRight_Fan
+func (m *CoolingRight_Fan) RawSpeedF2() uint8
+func (m *CoolingRight_Fan) SetRawSpeedF2(v uint8) *CoolingRight_Fan
+```
+
+</details>
+
+<details>
+<summary><code>CoolingRight_Serwo</code> · 0x523 · std · DLC 2 · CoolingRight</summary>
+
+```go
+// PosSerwo1: bity 0|8, zakres [0, 100]
+func (m *CoolingRight_Serwo) PosSerwo1() float64
+func (m *CoolingRight_Serwo) SetPosSerwo1(v float64) *CoolingRight_Serwo
+func (m *CoolingRight_Serwo) RawPosSerwo1() uint8
+func (m *CoolingRight_Serwo) SetRawPosSerwo1(v uint8) *CoolingRight_Serwo
+
+// PosSerwo2: bity 8|8, zakres [0, 100]
+func (m *CoolingRight_Serwo) PosSerwo2() float64
+func (m *CoolingRight_Serwo) SetPosSerwo2(v float64) *CoolingRight_Serwo
+func (m *CoolingRight_Serwo) RawPosSerwo2() uint8
+func (m *CoolingRight_Serwo) SetRawPosSerwo2(v uint8) *CoolingRight_Serwo
+```
+
+</details>
+
+<details>
+<summary><code>CoolingRight_END</code> · 0x53F · std · DLC 0 · CoolingRight</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>CoolingMotor_NODE</code> · 0x540 · std · DLC 8 · CoolingMotor</summary>
+
+```go
+// ErrorCode: bity 0|16
+func (m *CoolingMotor_NODE) ErrorCode() uint16
+func (m *CoolingMotor_NODE) SetErrorCode(v uint16) *CoolingMotor_NODE
+
+// Reserved: bity 16|4
+func (m *CoolingMotor_NODE) Reserved() uint8
+func (m *CoolingMotor_NODE) SetReserved(v uint8) *CoolingMotor_NODE
+
+// Severity: bity 20|3
+func (m *CoolingMotor_NODE) Severity() uint8
+func (m *CoolingMotor_NODE) SetSeverity(v uint8) *CoolingMotor_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *CoolingMotor_NODE) Node_Execution_Halted() bool
+func (m *CoolingMotor_NODE) SetNode_Execution_Halted(v bool) *CoolingMotor_NODE
+
+// Error_Specific_Data: bity 24|40
+func (m *CoolingMotor_NODE) Error_Specific_Data() uint64
+func (m *CoolingMotor_NODE) SetError_Specific_Data(v uint64) *CoolingMotor_NODE
+```
+
+</details>
+
+<details>
+<summary><code>CoolingMotor_Sensor</code> · 0x541 · std · DLC 4 · CoolingMotor</summary>
+
+```go
+// Sensor_Temp: bity 7|16 BE, fiz = raw×0.1+0, zakres [-40, 80], C
+func (m *CoolingMotor_Sensor) Sensor_Temp() float64
+func (m *CoolingMotor_Sensor) SetSensor_Temp(v float64) *CoolingMotor_Sensor
+func (m *CoolingMotor_Sensor) RawSensor_Temp() int16
+func (m *CoolingMotor_Sensor) SetRawSensor_Temp(v int16) *CoolingMotor_Sensor
+
+// Sensor_RH: bity 23|16 BE, fiz = raw×0.1+0, zakres [0, 99.9]
+func (m *CoolingMotor_Sensor) Sensor_RH() float64
+func (m *CoolingMotor_Sensor) SetSensor_RH(v float64) *CoolingMotor_Sensor
+func (m *CoolingMotor_Sensor) RawSensor_RH() uint16
+func (m *CoolingMotor_Sensor) SetRawSensor_RH(v uint16) *CoolingMotor_Sensor
+```
+
+</details>
+
+<details>
+<summary><code>CoolingMotor_Fan</code> · 0x542 · std · DLC 2 · CoolingMotor</summary>
+
+```go
+// SpeedF1: bity 0|8, zakres [0, 100]
+func (m *CoolingMotor_Fan) SpeedF1() float64
+func (m *CoolingMotor_Fan) SetSpeedF1(v float64) *CoolingMotor_Fan
+func (m *CoolingMotor_Fan) RawSpeedF1() uint8
+func (m *CoolingMotor_Fan) SetRawSpeedF1(v uint8) *CoolingMotor_Fan
+
+// SpeedF2: bity 8|8, zakres [0, 100]
+func (m *CoolingMotor_Fan) SpeedF2() float64
+func (m *CoolingMotor_Fan) SetSpeedF2(v float64) *CoolingMotor_Fan
+func (m *CoolingMotor_Fan) RawSpeedF2() uint8
+func (m *CoolingMotor_Fan) SetRawSpeedF2(v uint8) *CoolingMotor_Fan
+```
+
+</details>
+
+<details>
+<summary><code>CoolingMotor_Serwo</code> · 0x543 · std · DLC 2 · CoolingMotor</summary>
+
+```go
+// PosSerwo1: bity 0|8, zakres [0, 100]
+func (m *CoolingMotor_Serwo) PosSerwo1() float64
+func (m *CoolingMotor_Serwo) SetPosSerwo1(v float64) *CoolingMotor_Serwo
+func (m *CoolingMotor_Serwo) RawPosSerwo1() uint8
+func (m *CoolingMotor_Serwo) SetRawPosSerwo1(v uint8) *CoolingMotor_Serwo
+
+// PosSerwo2: bity 8|8, zakres [0, 100]
+func (m *CoolingMotor_Serwo) PosSerwo2() float64
+func (m *CoolingMotor_Serwo) SetPosSerwo2(v float64) *CoolingMotor_Serwo
+func (m *CoolingMotor_Serwo) RawPosSerwo2() uint8
+func (m *CoolingMotor_Serwo) SetRawPosSerwo2(v uint8) *CoolingMotor_Serwo
+```
+
+</details>
+
+<details>
+<summary><code>CoolingMotor_END</code> · 0x55F · std · DLC 0 · CoolingMotor</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>LowVoltConverter_NODE</code> · 0x5C0 · std · DLC 8 · Converter</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>LowVoltConverter_END</code> · 0x5DF · std · DLC 8 · Converter</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>SensorFR_NODE</code> · 0x640 · std · DLC 8 · SensorFR</summary>
+
+```go
+// Error_Code: bity 0|16
+// Error code from csv error file
+func (m *SensorFR_NODE) Error_Code() uint16
+func (m *SensorFR_NODE) SetError_Code(v uint16) *SensorFR_NODE
+
+// Reserved: bity 16|4
+// Reserved for future use
+func (m *SensorFR_NODE) Reserved() uint8
+func (m *SensorFR_NODE) SetReserved(v uint8) *SensorFR_NODE
+
+// Severity: bity 20|3
+func (m *SensorFR_NODE) Severity() uint8
+func (m *SensorFR_NODE) SetSeverity(v uint8) *SensorFR_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *SensorFR_NODE) Node_Execution_Halted() bool
+func (m *SensorFR_NODE) SetNode_Execution_Halted(v bool) *SensorFR_NODE
+
+// Error_Specific_Data: bity 24|40
+// Blob for error specific data (sensor reading, variable dump, etc. - depeneds of error)
+func (m *SensorFR_NODE) Error_Specific_Data() uint64
+func (m *SensorFR_NODE) SetError_Specific_Data(v uint64) *SensorFR_NODE
+```
+
+</details>
+
+<details>
+<summary><code>SensorFR_Wheel_Speed</code> · 0x641 · std · DLC 2 · SensorFR</summary>
+
+```go
+// SensorFR_Wheel_Speed: bity 0|16, fiz = raw×0.000839+0, zakres [0, 55], m/s
+func (m *SensorFR_Wheel_Speed) SensorFR_Wheel_Speed() float64
+func (m *SensorFR_Wheel_Speed) SetSensorFR_Wheel_Speed(v float64) *SensorFR_Wheel_Speed
+func (m *SensorFR_Wheel_Speed) RawSensorFR_Wheel_Speed() uint16
+func (m *SensorFR_Wheel_Speed) SetRawSensorFR_Wheel_Speed(v uint16) *SensorFR_Wheel_Speed
+```
+
+</details>
+
+<details>
+<summary><code>SensorFR_Suspension</code> · 0x642 · std · DLC 2 · SensorFR</summary>
+
+```go
+// SensorFR_Suspension: bity 0|16, fiz = raw×0.02+0, zakres [-75, 75], mm
+func (m *SensorFR_Suspension) SensorFR_Suspension() float64
+func (m *SensorFR_Suspension) SetSensorFR_Suspension(v float64) *SensorFR_Suspension
+func (m *SensorFR_Suspension) RawSensorFR_Suspension() int16
+func (m *SensorFR_Suspension) SetRawSensorFR_Suspension(v int16) *SensorFR_Suspension
+```
+
+</details>
+
+<details>
+<summary><code>SensorFR_Door_Sensor</code> · 0x643 · std · DLC 1 · SensorFR</summary>
+
+```go
+// SensorFR_Door_Sensor: bity 0|1
+func (m *SensorFR_Door_Sensor) SensorFR_Door_Sensor() bool
+func (m *SensorFR_Door_Sensor) SetSensorFR_Door_Sensor(v bool) *SensorFR_Door_Sensor
+```
+
+</details>
+
+<details>
+<summary><code>SensorFR_END</code> · 0x65F · std · DLC 8 · SensorFR</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>SensorFL_NODE</code> · 0x660 · std · DLC 8 · SensorFL</summary>
+
+```go
+// Erro_Code: bity 0|16
+func (m *SensorFL_NODE) Erro_Code() uint16
+func (m *SensorFL_NODE) SetErro_Code(v uint16) *SensorFL_NODE
+
+// Reserved: bity 16|4
+// Reserved for future use
+func (m *SensorFL_NODE) Reserved() uint8
+func (m *SensorFL_NODE) SetReserved(v uint8) *SensorFL_NODE
+
+// Severity: bity 20|3
+func (m *SensorFL_NODE) Severity() uint8
+func (m *SensorFL_NODE) SetSeverity(v uint8) *SensorFL_NODE
+
+// Node_Execution_Halted: bity 23|1
+// Error code from csv error file
+func (m *SensorFL_NODE) Node_Execution_Halted() bool
+func (m *SensorFL_NODE) SetNode_Execution_Halted(v bool) *SensorFL_NODE
+
+// Error_Specific_Data: bity 24|40
+// Blob for error specific data (sensor reading, variable dump, etc. - depeneds of error)
+func (m *SensorFL_NODE) Error_Specific_Data() uint64
+func (m *SensorFL_NODE) SetError_Specific_Data(v uint64) *SensorFL_NODE
+```
+
+</details>
+
+<details>
+<summary><code>SensorFL_Wheel_Speed</code> · 0x661 · std · DLC 2 · SensorFL</summary>
+
+```go
+// SensorFL_Wheel_Speed: bity 0|16, fiz = raw×0.000839+0, zakres [0, 55], m/s
+func (m *SensorFL_Wheel_Speed) SensorFL_Wheel_Speed() float64
+func (m *SensorFL_Wheel_Speed) SetSensorFL_Wheel_Speed(v float64) *SensorFL_Wheel_Speed
+func (m *SensorFL_Wheel_Speed) RawSensorFL_Wheel_Speed() uint16
+func (m *SensorFL_Wheel_Speed) SetRawSensorFL_Wheel_Speed(v uint16) *SensorFL_Wheel_Speed
+```
+
+</details>
+
+<details>
+<summary><code>SensorFL_Suspension</code> · 0x662 · std · DLC 2 · SensorFL</summary>
+
+```go
+// SensorFL_Suspension: bity 0|16, fiz = raw×0.02+0, zakres [-75, 75], mm
+func (m *SensorFL_Suspension) SensorFL_Suspension() float64
+func (m *SensorFL_Suspension) SetSensorFL_Suspension(v float64) *SensorFL_Suspension
+func (m *SensorFL_Suspension) RawSensorFL_Suspension() int16
+func (m *SensorFL_Suspension) SetRawSensorFL_Suspension(v int16) *SensorFL_Suspension
+```
+
+</details>
+
+<details>
+<summary><code>SensorFL_Door_Sensor</code> · 0x663 · std · DLC 1 · SensorFL</summary>
+
+```go
+// SensorFL_Door_Sensor: bity 0|1
+func (m *SensorFL_Door_Sensor) SensorFL_Door_Sensor() bool
+func (m *SensorFL_Door_Sensor) SetSensorFL_Door_Sensor(v bool) *SensorFL_Door_Sensor
+```
+
+</details>
+
+<details>
+<summary><code>SensorFL_END</code> · 0x675 · std · DLC 8 · SensorFL</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>SensorRR_NODE</code> · 0x680 · std · DLC 8 · SensorRR</summary>
+
+```go
+// Erro_Code: bity 0|16
+// Error code from csv error file
+func (m *SensorRR_NODE) Erro_Code() uint16
+func (m *SensorRR_NODE) SetErro_Code(v uint16) *SensorRR_NODE
+
+// Reserved: bity 16|4
+// Reserved for future use
+func (m *SensorRR_NODE) Reserved() uint8
+func (m *SensorRR_NODE) SetReserved(v uint8) *SensorRR_NODE
+
+// Severity: bity 20|3
+func (m *SensorRR_NODE) Severity() uint8
+func (m *SensorRR_NODE) SetSeverity(v uint8) *SensorRR_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *SensorRR_NODE) Node_Execution_Halted() bool
+func (m *SensorRR_NODE) SetNode_Execution_Halted(v bool) *SensorRR_NODE
+
+// Error_Specific_Data: bity 24|40
+// Blob for error specific data (sensor reading, variable dump, etc. - depeneds of error)
+func (m *SensorRR_NODE) Error_Specific_Data() uint64
+func (m *SensorRR_NODE) SetError_Specific_Data(v uint64) *SensorRR_NODE
+```
+
+</details>
+
+<details>
+<summary><code>SensorRR_Wheel_Speed</code> · 0x681 · std · DLC 2 · SensorRR</summary>
+
+```go
+// SensorRR_Wheel_Speed: bity 0|16, fiz = raw×0.000839+0, zakres [0, 55], m/s
+func (m *SensorRR_Wheel_Speed) SensorRR_Wheel_Speed() float64
+func (m *SensorRR_Wheel_Speed) SetSensorRR_Wheel_Speed(v float64) *SensorRR_Wheel_Speed
+func (m *SensorRR_Wheel_Speed) RawSensorRR_Wheel_Speed() uint16
+func (m *SensorRR_Wheel_Speed) SetRawSensorRR_Wheel_Speed(v uint16) *SensorRR_Wheel_Speed
+```
+
+</details>
+
+<details>
+<summary><code>SensorRR_Suspension</code> · 0x682 · std · DLC 2 · SensorRR</summary>
+
+```go
+// SensorRR_Suspension: bity 0|16, fiz = raw×0.02+0, zakres [-75, 75], mm
+func (m *SensorRR_Suspension) SensorRR_Suspension() float64
+func (m *SensorRR_Suspension) SetSensorRR_Suspension(v float64) *SensorRR_Suspension
+func (m *SensorRR_Suspension) RawSensorRR_Suspension() int16
+func (m *SensorRR_Suspension) SetRawSensorRR_Suspension(v int16) *SensorRR_Suspension
+```
+
+</details>
+
+<details>
+<summary><code>SensorRR_Door_Sensor</code> · 0x683 · std · DLC 1 · SensorRR</summary>
+
+```go
+// SensorRR_Door_Sensor: bity 0|1
+func (m *SensorRR_Door_Sensor) SensorRR_Door_Sensor() bool
+func (m *SensorRR_Door_Sensor) SetSensorRR_Door_Sensor(v bool) *SensorRR_Door_Sensor
+```
+
+</details>
+
+<details>
+<summary><code>SensorRR_END</code> · 0x69F · std · DLC 8 · SensorRR</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>SensorRL_NODE</code> · 0x6A0 · std · DLC 8 · SensorRL</summary>
+
+```go
+// Error_Code: bity 0|16
+// Error code from csv error file
+func (m *SensorRL_NODE) Error_Code() uint16
+func (m *SensorRL_NODE) SetError_Code(v uint16) *SensorRL_NODE
+
+// Reserved: bity 16|4
+// Reserved for future use
+func (m *SensorRL_NODE) Reserved() uint8
+func (m *SensorRL_NODE) SetReserved(v uint8) *SensorRL_NODE
+
+// Severity: bity 20|3
+func (m *SensorRL_NODE) Severity() uint8
+func (m *SensorRL_NODE) SetSeverity(v uint8) *SensorRL_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *SensorRL_NODE) Node_Execution_Halted() bool
+func (m *SensorRL_NODE) SetNode_Execution_Halted(v bool) *SensorRL_NODE
+
+// Error_Sprecific_Data: bity 24|40
+// Blob for error specific data (sensor reading, variable dump, etc. - depeneds of error)
+func (m *SensorRL_NODE) Error_Sprecific_Data() uint64
+func (m *SensorRL_NODE) SetError_Sprecific_Data(v uint64) *SensorRL_NODE
+```
+
+</details>
+
+<details>
+<summary><code>SensorRL_Wheel_Speed</code> · 0x6A1 · std · DLC 2 · SensorRL</summary>
+
+```go
+// SensorRL_Wheel_Speed: bity 0|16, fiz = raw×0.000839+0, zakres [0, 55], m/s
+func (m *SensorRL_Wheel_Speed) SensorRL_Wheel_Speed() float64
+func (m *SensorRL_Wheel_Speed) SetSensorRL_Wheel_Speed(v float64) *SensorRL_Wheel_Speed
+func (m *SensorRL_Wheel_Speed) RawSensorRL_Wheel_Speed() uint16
+func (m *SensorRL_Wheel_Speed) SetRawSensorRL_Wheel_Speed(v uint16) *SensorRL_Wheel_Speed
+```
+
+</details>
+
+<details>
+<summary><code>SensorRL_Suspension</code> · 0x6A2 · std · DLC 2 · SensorRL</summary>
+
+```go
+// SensorRL_Suspension: bity 0|16, fiz = raw×0.02+0, zakres [-75, 55], m/s
+func (m *SensorRL_Suspension) SensorRL_Suspension() float64
+func (m *SensorRL_Suspension) SetSensorRL_Suspension(v float64) *SensorRL_Suspension
+func (m *SensorRL_Suspension) RawSensorRL_Suspension() int16
+func (m *SensorRL_Suspension) SetRawSensorRL_Suspension(v int16) *SensorRL_Suspension
+```
+
+</details>
+
+<details>
+<summary><code>SensorRL_Door_Sensor</code> · 0x6A3 · std · DLC 1 · SensorRL</summary>
+
+```go
+// SensorRL_Door_Sensor: bity 0|1
+func (m *SensorRL_Door_Sensor) SensorRL_Door_Sensor() bool
+func (m *SensorRL_Door_Sensor) SetSensorRL_Door_Sensor(v bool) *SensorRL_Door_Sensor
+```
+
+</details>
+
+<details>
+<summary><code>SensorRL_END</code> · 0x6BF · std · DLC 8 · SensorRL</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>EngineLeft_STATIC_NMT</code> · 0x726 · std · DLC 1 · EngineLeft</summary>
+
+```go
+// LeftMotorNMTState: bity 0|8
+func (m *EngineLeft_STATIC_NMT) LeftMotorNMTState() EngineLeft_STATIC_NMT_LeftMotorNMTState
+func (m *EngineLeft_STATIC_NMT) SetLeftMotorNMTState(v EngineLeft_STATIC_NMT_LeftMotorNMTState) *EngineLeft_STATIC_NMT
+```
+
+```go
+type EngineLeft_STATIC_NMT_LeftMotorNMTState uint8
+
+const (
+	EngineLeft_STATIC_NMT_LeftMotorNMTState_BootUp         EngineLeft_STATIC_NMT_LeftMotorNMTState = 0
+	EngineLeft_STATIC_NMT_LeftMotorNMTState_Stopped        EngineLeft_STATIC_NMT_LeftMotorNMTState = 4
+	EngineLeft_STATIC_NMT_LeftMotorNMTState_Operational    EngineLeft_STATIC_NMT_LeftMotorNMTState = 5
+	EngineLeft_STATIC_NMT_LeftMotorNMTState_PreOperational EngineLeft_STATIC_NMT_LeftMotorNMTState = 127 // "Pre-Operational"
+)
+```
+
+</details>
+
+<details>
+<summary><code>EngineRight_STATIC_NMT</code> · 0x727 · std · DLC 1 · EngineRight</summary>
+
+```go
+// RightMotorNMTState: bity 0|8
+func (m *EngineRight_STATIC_NMT) RightMotorNMTState() EngineRight_STATIC_NMT_RightMotorNMTState
+func (m *EngineRight_STATIC_NMT) SetRightMotorNMTState(v EngineRight_STATIC_NMT_RightMotorNMTState) *EngineRight_STATIC_NMT
+```
+
+```go
+type EngineRight_STATIC_NMT_RightMotorNMTState uint8
+
+const (
+	EngineRight_STATIC_NMT_RightMotorNMTState_Stopped        EngineRight_STATIC_NMT_RightMotorNMTState = 4
+	EngineRight_STATIC_NMT_RightMotorNMTState_Operational    EngineRight_STATIC_NMT_RightMotorNMTState = 5
+	EngineRight_STATIC_NMT_RightMotorNMTState_BootUp         EngineRight_STATIC_NMT_RightMotorNMTState = 9
+	EngineRight_STATIC_NMT_RightMotorNMTState_PreOperational EngineRight_STATIC_NMT_RightMotorNMTState = 127 // "Pre-Operational"
+)
+```
+
+</details>
+
+<details>
+<summary><code>LightsFR_NODE</code> · 0x740 · std · DLC 8 · LightsFR</summary>
+
+```go
+// Error_Code: bity 0|16
+func (m *LightsFR_NODE) Error_Code() uint16
+func (m *LightsFR_NODE) SetError_Code(v uint16) *LightsFR_NODE
+
+// Reserved: bity 16|4
+func (m *LightsFR_NODE) Reserved() uint8
+func (m *LightsFR_NODE) SetReserved(v uint8) *LightsFR_NODE
+
+// Severity: bity 20|3
+func (m *LightsFR_NODE) Severity() uint8
+func (m *LightsFR_NODE) SetSeverity(v uint8) *LightsFR_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *LightsFR_NODE) Node_Execution_Halted() bool
+func (m *LightsFR_NODE) SetNode_Execution_Halted(v bool) *LightsFR_NODE
+
+// Error_Specific_Data: bity 24|40
+func (m *LightsFR_NODE) Error_Specific_Data() uint64
+func (m *LightsFR_NODE) SetError_Specific_Data(v uint64) *LightsFR_NODE
+```
+
+</details>
+
+<details>
+<summary><code>LightsFR_Status</code> · 0x741 · std · DLC 1 · LightsFR</summary>
+
+```go
+// smallLens1: bity 0|1
+func (m *LightsFR_Status) SmallLens1() LightsFR_Status_smallLens1
+func (m *LightsFR_Status) SetsmallLens1(v LightsFR_Status_smallLens1) *LightsFR_Status
+
+// smallLens2: bity 1|1
+func (m *LightsFR_Status) SmallLens2() LightsFR_Status_smallLens2
+func (m *LightsFR_Status) SetsmallLens2(v LightsFR_Status_smallLens2) *LightsFR_Status
+
+// direction: bity 2|1
+func (m *LightsFR_Status) Direction() LightsFR_Status_direction
+func (m *LightsFR_Status) Setdirection(v LightsFR_Status_direction) *LightsFR_Status
+
+// day: bity 3|1
+func (m *LightsFR_Status) Day() LightsFR_Status_day
+func (m *LightsFR_Status) Setday(v LightsFR_Status_day) *LightsFR_Status
+
+// sideDirection: bity 4|1
+func (m *LightsFR_Status) SideDirection() LightsFR_Status_sideDirection
+func (m *LightsFR_Status) SetsideDirection(v LightsFR_Status_sideDirection) *LightsFR_Status
+
+// headlights: bity 5|1
+func (m *LightsFR_Status) Headlights() LightsFR_Status_headlights
+func (m *LightsFR_Status) Setheadlights(v LightsFR_Status_headlights) *LightsFR_Status
+
+// highBeams: bity 6|1
+func (m *LightsFR_Status) HighBeams() LightsFR_Status_highBeams
+func (m *LightsFR_Status) SethighBeams(v LightsFR_Status_highBeams) *LightsFR_Status
+```
+
+```go
+type LightsFR_Status_smallLens1 bool
+
+const (
+	LightsFR_Status_smallLens1_Off LightsFR_Status_smallLens1 = false
+	LightsFR_Status_smallLens1_On  LightsFR_Status_smallLens1 = true
+)
+```
+
+```go
+type LightsFR_Status_smallLens2 bool
+
+const (
+	LightsFR_Status_smallLens2_Off LightsFR_Status_smallLens2 = false
+	LightsFR_Status_smallLens2_On  LightsFR_Status_smallLens2 = true
+)
+```
+
+```go
+type LightsFR_Status_direction bool
+
+const (
+	LightsFR_Status_direction_Off LightsFR_Status_direction = false
+	LightsFR_Status_direction_On  LightsFR_Status_direction = true
+)
+```
+
+```go
+type LightsFR_Status_day bool
+
+const (
+	LightsFR_Status_day_Off LightsFR_Status_day = false
+	LightsFR_Status_day_On  LightsFR_Status_day = true
+)
+```
+
+```go
+type LightsFR_Status_sideDirection bool
+
+const (
+	LightsFR_Status_sideDirection_Off LightsFR_Status_sideDirection = false
+	LightsFR_Status_sideDirection_On  LightsFR_Status_sideDirection = true
+)
+```
+
+```go
+type LightsFR_Status_headlights bool
+
+const (
+	LightsFR_Status_headlights_Off LightsFR_Status_headlights = false
+	LightsFR_Status_headlights_On  LightsFR_Status_headlights = true
+)
+```
+
+```go
+type LightsFR_Status_highBeams bool
+
+const (
+	LightsFR_Status_highBeams_Off LightsFR_Status_highBeams = false
+	LightsFR_Status_highBeams_On  LightsFR_Status_highBeams = true
+)
+```
+
+</details>
+
+<details>
+<summary><code>LightsFR_END</code> · 0x75F · std · DLC 8 · LightsFR</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>LightsFL_NODE</code> · 0x760 · std · DLC 8 · LightsFL</summary>
+
+```go
+// Error_Code: bity 0|16
+func (m *LightsFL_NODE) Error_Code() uint16
+func (m *LightsFL_NODE) SetError_Code(v uint16) *LightsFL_NODE
+
+// Reserved: bity 16|4
+func (m *LightsFL_NODE) Reserved() uint8
+func (m *LightsFL_NODE) SetReserved(v uint8) *LightsFL_NODE
+
+// Severity: bity 20|3
+func (m *LightsFL_NODE) Severity() uint8
+func (m *LightsFL_NODE) SetSeverity(v uint8) *LightsFL_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *LightsFL_NODE) Node_Execution_Halted() bool
+func (m *LightsFL_NODE) SetNode_Execution_Halted(v bool) *LightsFL_NODE
+
+// Error_Specific_Data: bity 24|40
+func (m *LightsFL_NODE) Error_Specific_Data() uint64
+func (m *LightsFL_NODE) SetError_Specific_Data(v uint64) *LightsFL_NODE
+```
+
+</details>
+
+<details>
+<summary><code>LightsFL_Status</code> · 0x761 · std · DLC 1 · LightsFL</summary>
+
+```go
+// smallLens1: bity 0|1
+func (m *LightsFL_Status) SmallLens1() LightsFL_Status_smallLens1
+func (m *LightsFL_Status) SetsmallLens1(v LightsFL_Status_smallLens1) *LightsFL_Status
+
+// smallLens2: bity 1|1
+func (m *LightsFL_Status) SmallLens2() LightsFL_Status_smallLens2
+func (m *LightsFL_Status) SetsmallLens2(v LightsFL_Status_smallLens2) *LightsFL_Status
+
+// direction: bity 2|1
+func (m *LightsFL_Status) Direction() LightsFL_Status_direction
+func (m *LightsFL_Status) Setdirection(v LightsFL_Status_direction) *LightsFL_Status
+
+// day: bity 3|1
+func (m *LightsFL_Status) Day() LightsFL_Status_day
+func (m *LightsFL_Status) Setday(v LightsFL_Status_day) *LightsFL_Status
+
+// sideDirection: bity 4|1
+func (m *LightsFL_Status) SideDirection() LightsFL_Status_sideDirection
+func (m *LightsFL_Status) SetsideDirection(v LightsFL_Status_sideDirection) *LightsFL_Status
+
+// headlights: bity 5|1
+func (m *LightsFL_Status) Headlights() LightsFL_Status_headlights
+func (m *LightsFL_Status) Setheadlights(v LightsFL_Status_headlights) *LightsFL_Status
+
+// highBeams: bity 6|1
+func (m *LightsFL_Status) HighBeams() LightsFL_Status_highBeams
+func (m *LightsFL_Status) SethighBeams(v LightsFL_Status_highBeams) *LightsFL_Status
+```
+
+```go
+type LightsFL_Status_smallLens1 bool
+
+const (
+	LightsFL_Status_smallLens1_Off LightsFL_Status_smallLens1 = false
+	LightsFL_Status_smallLens1_On  LightsFL_Status_smallLens1 = true
+)
+```
+
+```go
+type LightsFL_Status_smallLens2 bool
+
+const (
+	LightsFL_Status_smallLens2_Off LightsFL_Status_smallLens2 = false
+	LightsFL_Status_smallLens2_On  LightsFL_Status_smallLens2 = true
+)
+```
+
+```go
+type LightsFL_Status_direction bool
+
+const (
+	LightsFL_Status_direction_Off LightsFL_Status_direction = false
+	LightsFL_Status_direction_On  LightsFL_Status_direction = true
+)
+```
+
+```go
+type LightsFL_Status_day bool
+
+const (
+	LightsFL_Status_day_Off LightsFL_Status_day = false
+	LightsFL_Status_day_On  LightsFL_Status_day = true
+)
+```
+
+```go
+type LightsFL_Status_sideDirection bool
+
+const (
+	LightsFL_Status_sideDirection_Off LightsFL_Status_sideDirection = false
+	LightsFL_Status_sideDirection_On  LightsFL_Status_sideDirection = true
+)
+```
+
+```go
+type LightsFL_Status_headlights bool
+
+const (
+	LightsFL_Status_headlights_Off LightsFL_Status_headlights = false
+	LightsFL_Status_headlights_On  LightsFL_Status_headlights = true
+)
+```
+
+```go
+type LightsFL_Status_highBeams bool
+
+const (
+	LightsFL_Status_highBeams_Off LightsFL_Status_highBeams = false
+	LightsFL_Status_highBeams_On  LightsFL_Status_highBeams = true
+)
+```
+
+</details>
+
+<details>
+<summary><code>LightsFL_END</code> · 0x77F · std · DLC 8 · LightsFL</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>LightsRR_NODE</code> · 0x780 · std · DLC 8 · LightsRR</summary>
+
+```go
+// Error_Code: bity 0|16
+func (m *LightsRR_NODE) Error_Code() uint16
+func (m *LightsRR_NODE) SetError_Code(v uint16) *LightsRR_NODE
+
+// Reserved: bity 16|4
+func (m *LightsRR_NODE) Reserved() uint8
+func (m *LightsRR_NODE) SetReserved(v uint8) *LightsRR_NODE
+
+// Severity: bity 20|3
+func (m *LightsRR_NODE) Severity() uint8
+func (m *LightsRR_NODE) SetSeverity(v uint8) *LightsRR_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *LightsRR_NODE) Node_Execution_Halted() bool
+func (m *LightsRR_NODE) SetNode_Execution_Halted(v bool) *LightsRR_NODE
+
+// Error_Specific_Data: bity 24|40
+func (m *LightsRR_NODE) Error_Specific_Data() uint64
+func (m *LightsRR_NODE) SetError_Specific_Data(v uint64) *LightsRR_NODE
+```
+
+</details>
+
+<details>
+<summary><code>LightsRR_Status</code> · 0x781 · std · DLC 1 · LightsRR</summary>
+
+```go
+// reverse: bity 0|1
+func (m *LightsRR_Status) Reverse() LightsRR_Status_reverse
+func (m *LightsRR_Status) Setreverse(v LightsRR_Status_reverse) *LightsRR_Status
+
+// sideStop: bity 1|1
+func (m *LightsRR_Status) SideStop() LightsRR_Status_sideStop
+func (m *LightsRR_Status) SetsideStop(v LightsRR_Status_sideStop) *LightsRR_Status
+
+// direction: bity 2|1
+func (m *LightsRR_Status) Direction() LightsRR_Status_direction
+func (m *LightsRR_Status) Setdirection(v LightsRR_Status_direction) *LightsRR_Status
+
+// positionCircles: bity 3|1
+func (m *LightsRR_Status) PositionCircles() LightsRR_Status_positionCircles
+func (m *LightsRR_Status) SetpositionCircles(v LightsRR_Status_positionCircles) *LightsRR_Status
+
+// safeState: bity 4|1
+func (m *LightsRR_Status) SafeState() LightsRR_Status_safeState
+func (m *LightsRR_Status) SetsafeState(v LightsRR_Status_safeState) *LightsRR_Status
+
+// middleStop: bity 5|1
+func (m *LightsRR_Status) MiddleStop() LightsRR_Status_middleStop
+func (m *LightsRR_Status) SetmiddleStop(v LightsRR_Status_middleStop) *LightsRR_Status
+
+// positionSide: bity 6|1
+func (m *LightsRR_Status) PositionSide() LightsRR_Status_positionSide
+func (m *LightsRR_Status) SetpositionSide(v LightsRR_Status_positionSide) *LightsRR_Status
+```
+
+```go
+type LightsRR_Status_reverse bool
+
+const (
+	LightsRR_Status_reverse_Off LightsRR_Status_reverse = false
+	LightsRR_Status_reverse_On  LightsRR_Status_reverse = true
+)
+```
+
+```go
+type LightsRR_Status_sideStop bool
+
+const (
+	LightsRR_Status_sideStop_Off LightsRR_Status_sideStop = false
+	LightsRR_Status_sideStop_On  LightsRR_Status_sideStop = true
+)
+```
+
+```go
+type LightsRR_Status_direction bool
+
+const (
+	LightsRR_Status_direction_Off LightsRR_Status_direction = false
+	LightsRR_Status_direction_On  LightsRR_Status_direction = true
+)
+```
+
+```go
+type LightsRR_Status_positionCircles bool
+
+const (
+	LightsRR_Status_positionCircles_Off LightsRR_Status_positionCircles = false
+	LightsRR_Status_positionCircles_On  LightsRR_Status_positionCircles = true
+)
+```
+
+```go
+type LightsRR_Status_safeState bool
+
+const (
+	LightsRR_Status_safeState_Off LightsRR_Status_safeState = false
+	LightsRR_Status_safeState_On  LightsRR_Status_safeState = true
+)
+```
+
+```go
+type LightsRR_Status_middleStop bool
+
+const (
+	LightsRR_Status_middleStop_Off LightsRR_Status_middleStop = false
+	LightsRR_Status_middleStop_On  LightsRR_Status_middleStop = true
+)
+```
+
+```go
+type LightsRR_Status_positionSide bool
+
+const (
+	LightsRR_Status_positionSide_Off LightsRR_Status_positionSide = false
+	LightsRR_Status_positionSide_On  LightsRR_Status_positionSide = true
+)
+```
+
+</details>
+
+<details>
+<summary><code>LightsRR_END</code> · 0x79F · std · DLC 8 · LightsRR</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>LightsRL_NODE</code> · 0x7A0 · std · DLC 8 · LightsRL</summary>
+
+```go
+// Error_Code: bity 0|16
+func (m *LightsRL_NODE) Error_Code() uint16
+func (m *LightsRL_NODE) SetError_Code(v uint16) *LightsRL_NODE
+
+// Reserved: bity 16|4
+func (m *LightsRL_NODE) Reserved() uint8
+func (m *LightsRL_NODE) SetReserved(v uint8) *LightsRL_NODE
+
+// Severity: bity 20|3
+func (m *LightsRL_NODE) Severity() uint8
+func (m *LightsRL_NODE) SetSeverity(v uint8) *LightsRL_NODE
+
+// Node_Execution_Halted: bity 23|1
+func (m *LightsRL_NODE) Node_Execution_Halted() bool
+func (m *LightsRL_NODE) SetNode_Execution_Halted(v bool) *LightsRL_NODE
+
+// Error_Specific_Data: bity 24|40
+func (m *LightsRL_NODE) Error_Specific_Data() uint64
+func (m *LightsRL_NODE) SetError_Specific_Data(v uint64) *LightsRL_NODE
+```
+
+</details>
+
+<details>
+<summary><code>LightsRL_Status</code> · 0x7A1 · std · DLC 1 · LightsRL</summary>
+
+```go
+// reverse: bity 0|1
+func (m *LightsRL_Status) Reverse() LightsRL_Status_reverse
+func (m *LightsRL_Status) Setreverse(v LightsRL_Status_reverse) *LightsRL_Status
+
+// sideStop: bity 1|1
+func (m *LightsRL_Status) SideStop() LightsRL_Status_sideStop
+func (m *LightsRL_Status) SetsideStop(v LightsRL_Status_sideStop) *LightsRL_Status
+
+// direction: bity 2|1
+func (m *LightsRL_Status) Direction() LightsRL_Status_direction
+func (m *LightsRL_Status) Setdirection(v LightsRL_Status_direction) *LightsRL_Status
+
+// positionCircles: bity 3|1
+func (m *LightsRL_Status) PositionCircles() LightsRL_Status_positionCircles
+func (m *LightsRL_Status) SetpositionCircles(v LightsRL_Status_positionCircles) *LightsRL_Status
+
+// safeState: bity 4|1
+func (m *LightsRL_Status) SafeState() LightsRL_Status_safeState
+func (m *LightsRL_Status) SetsafeState(v LightsRL_Status_safeState) *LightsRL_Status
+
+// positionWhole: bity 5|1
+func (m *LightsRL_Status) PositionWhole() LightsRL_Status_positionWhole
+func (m *LightsRL_Status) SetpositionWhole(v LightsRL_Status_positionWhole) *LightsRL_Status
+
+// positionSide: bity 6|1
+func (m *LightsRL_Status) PositionSide() LightsRL_Status_positionSide
+func (m *LightsRL_Status) SetpositionSide(v LightsRL_Status_positionSide) *LightsRL_Status
+```
+
+```go
+type LightsRL_Status_reverse bool
+
+const (
+	LightsRL_Status_reverse_Off LightsRL_Status_reverse = false
+	LightsRL_Status_reverse_On  LightsRL_Status_reverse = true
+)
+```
+
+```go
+type LightsRL_Status_sideStop bool
+
+const (
+	LightsRL_Status_sideStop_Off LightsRL_Status_sideStop = false
+	LightsRL_Status_sideStop_On  LightsRL_Status_sideStop = true
+)
+```
+
+```go
+type LightsRL_Status_direction bool
+
+const (
+	LightsRL_Status_direction_Off LightsRL_Status_direction = false
+	LightsRL_Status_direction_On  LightsRL_Status_direction = true
+)
+```
+
+```go
+type LightsRL_Status_positionCircles bool
+
+const (
+	LightsRL_Status_positionCircles_Off LightsRL_Status_positionCircles = false
+	LightsRL_Status_positionCircles_On  LightsRL_Status_positionCircles = true
+)
+```
+
+```go
+type LightsRL_Status_safeState bool
+
+const (
+	LightsRL_Status_safeState_Off LightsRL_Status_safeState = false
+	LightsRL_Status_safeState_On  LightsRL_Status_safeState = true
+)
+```
+
+```go
+type LightsRL_Status_positionWhole bool
+
+const (
+	LightsRL_Status_positionWhole_Off LightsRL_Status_positionWhole = false
+	LightsRL_Status_positionWhole_On  LightsRL_Status_positionWhole = true
+)
+```
+
+```go
+type LightsRL_Status_positionSide bool
+
+const (
+	LightsRL_Status_positionSide_Off LightsRL_Status_positionSide = false
+	LightsRL_Status_positionSide_On  LightsRL_Status_positionSide = true
+)
+```
+
+</details>
+
+<details>
+<summary><code>LightsRL_END</code> · 0x7BF · std · DLC 8 · LightsRL</summary>
+
+Brak sygnałów — tylko metody wspólne.
+
+</details>
+
+<details>
+<summary><code>RCD_STATIC_Charger1Comms</code> · 0x1806E5F4 · ext · DLC 8 · RCD · co 1s</summary>
+
+```go
+// MaxChargVolt: bity 7|16 BE, fiz = raw×0.1+0, V
+// .1V/byte offset:0 e.g. Vset=3201, its corresponding 320.1V
+func (m *RCD_STATIC_Charger1Comms) MaxChargVolt() float64
+func (m *RCD_STATIC_Charger1Comms) SetMaxChargVolt(v float64) *RCD_STATIC_Charger1Comms
+func (m *RCD_STATIC_Charger1Comms) RawMaxChargVolt() uint16
+func (m *RCD_STATIC_Charger1Comms) SetRawMaxChargVolt(v uint16) *RCD_STATIC_Charger1Comms
+
+// MaxChargCurr: bity 23|16 BE, fiz = raw×0.1+0, A
+// .1A/byte offset:0 e.g. Iset=582, its corresponding 58.2A
+func (m *RCD_STATIC_Charger1Comms) MaxChargCurr() float64
+func (m *RCD_STATIC_Charger1Comms) SetMaxChargCurr(v float64) *RCD_STATIC_Charger1Comms
+func (m *RCD_STATIC_Charger1Comms) RawMaxChargCurr() uint16
+func (m *RCD_STATIC_Charger1Comms) SetRawMaxChargCurr(v uint16) *RCD_STATIC_Charger1Comms
+
+// Control: bity 39|8 BE, fiz = raw×0.1+0
+func (m *RCD_STATIC_Charger1Comms) Control() float64
+func (m *RCD_STATIC_Charger1Comms) SetControl(v float64) *RCD_STATIC_Charger1Comms
+func (m *RCD_STATIC_Charger1Comms) RawControl() RCD_STATIC_Charger1Comms_Control
+func (m *RCD_STATIC_Charger1Comms) SetRawControl(v RCD_STATIC_Charger1Comms_Control) *RCD_STATIC_Charger1Comms
+```
+
+```go
+type RCD_STATIC_Charger1Comms_Control uint8
+
+const (
+	RCD_STATIC_Charger1Comms_Control_Startcharging RCD_STATIC_Charger1Comms_Control = 0 // "Start charging"
+	RCD_STATIC_Charger1Comms_Control_Stopcharging  RCD_STATIC_Charger1Comms_Control = 1 // "Stop charging"
+)
+```
+
+</details>
+
+<details>
+<summary><code>RCD_STATIC_Charger2Comms</code> · 0x1806E7F4 · ext · DLC 8 · RCD · co 1s</summary>
+
+```go
+// MaxChargVolt: bity 7|16 BE, fiz = raw×0.1+0, V
+// .1V/byte offset:0 e.g. Vset=3201, its corresponding 320.1V
+func (m *RCD_STATIC_Charger2Comms) MaxChargVolt() float64
+func (m *RCD_STATIC_Charger2Comms) SetMaxChargVolt(v float64) *RCD_STATIC_Charger2Comms
+func (m *RCD_STATIC_Charger2Comms) RawMaxChargVolt() uint16
+func (m *RCD_STATIC_Charger2Comms) SetRawMaxChargVolt(v uint16) *RCD_STATIC_Charger2Comms
+
+// MaxChargCurr: bity 23|16 BE, fiz = raw×0.1+0, A
+// .1A/byte offset:0 e.g. Iset=582, its corresponding 58.2A
+func (m *RCD_STATIC_Charger2Comms) MaxChargCurr() float64
+func (m *RCD_STATIC_Charger2Comms) SetMaxChargCurr(v float64) *RCD_STATIC_Charger2Comms
+func (m *RCD_STATIC_Charger2Comms) RawMaxChargCurr() uint16
+func (m *RCD_STATIC_Charger2Comms) SetRawMaxChargCurr(v uint16) *RCD_STATIC_Charger2Comms
+
+// Control: bity 39|8 BE, fiz = raw×0.1+0
+func (m *RCD_STATIC_Charger2Comms) Control() float64
+func (m *RCD_STATIC_Charger2Comms) SetControl(v float64) *RCD_STATIC_Charger2Comms
+func (m *RCD_STATIC_Charger2Comms) RawControl() RCD_STATIC_Charger2Comms_Control
+func (m *RCD_STATIC_Charger2Comms) SetRawControl(v RCD_STATIC_Charger2Comms_Control) *RCD_STATIC_Charger2Comms
+```
+
+```go
+type RCD_STATIC_Charger2Comms_Control uint8
+
+const (
+	RCD_STATIC_Charger2Comms_Control_Startcharging RCD_STATIC_Charger2Comms_Control = 0 // "Start charging"
+	RCD_STATIC_Charger2Comms_Control_Stopcharging  RCD_STATIC_Charger2Comms_Control = 1 // "Stop charging"
+)
+```
+
+</details>
+
+<details>
+<summary><code>RCD_STATIC_Charger3Comms</code> · 0x1806E8F4 · ext · DLC 8 · RCD · co 1s</summary>
+
+```go
+// MaxChargVolt: bity 7|16 BE, fiz = raw×0.1+0, V
+// .1V/byte offset:0 e.g. Vset=3201, its corresponding 320.1V
+func (m *RCD_STATIC_Charger3Comms) MaxChargVolt() float64
+func (m *RCD_STATIC_Charger3Comms) SetMaxChargVolt(v float64) *RCD_STATIC_Charger3Comms
+func (m *RCD_STATIC_Charger3Comms) RawMaxChargVolt() uint16
+func (m *RCD_STATIC_Charger3Comms) SetRawMaxChargVolt(v uint16) *RCD_STATIC_Charger3Comms
+
+// MaxChargCurr: bity 23|16 BE, fiz = raw×0.1+0, A
+// .1A/byte offset:0 e.g. Iset=582, its corresponding 58.2A
+func (m *RCD_STATIC_Charger3Comms) MaxChargCurr() float64
+func (m *RCD_STATIC_Charger3Comms) SetMaxChargCurr(v float64) *RCD_STATIC_Charger3Comms
+func (m *RCD_STATIC_Charger3Comms) RawMaxChargCurr() uint16
+func (m *RCD_STATIC_Charger3Comms) SetRawMaxChargCurr(v uint16) *RCD_STATIC_Charger3Comms
+
+// Control: bity 39|8 BE, fiz = raw×0.1+0
+func (m *RCD_STATIC_Charger3Comms) Control() float64
+func (m *RCD_STATIC_Charger3Comms) SetControl(v float64) *RCD_STATIC_Charger3Comms
+func (m *RCD_STATIC_Charger3Comms) RawControl() RCD_STATIC_Charger3Comms_Control
+func (m *RCD_STATIC_Charger3Comms) SetRawControl(v RCD_STATIC_Charger3Comms_Control) *RCD_STATIC_Charger3Comms
+```
+
+```go
+type RCD_STATIC_Charger3Comms_Control uint8
+
+const (
+	RCD_STATIC_Charger3Comms_Control_Startcharging RCD_STATIC_Charger3Comms_Control = 0 // "Start charging"
+	RCD_STATIC_Charger3Comms_Control_Stopcharging  RCD_STATIC_Charger3Comms_Control = 1 // "Stop charging"
+)
+```
+
+</details>
+
+<details>
+<summary><code>Charger1_STATIC_OUT</code> · 0x18FF50E5 · ext · DLC 8 · Charger1</summary>
+
+```go
+// Charger1OutputVoltage: bity 7|16 BE, fiz = raw×0.1+0, zakres [440, 990], V
+func (m *Charger1_STATIC_OUT) Charger1OutputVoltage() float64
+func (m *Charger1_STATIC_OUT) SetCharger1OutputVoltage(v float64) *Charger1_STATIC_OUT
+func (m *Charger1_STATIC_OUT) RawCharger1OutputVoltage() uint16
+func (m *Charger1_STATIC_OUT) SetRawCharger1OutputVoltage(v uint16) *Charger1_STATIC_OUT
+
+// Charger1OutputCurrent: bity 23|16 BE, fiz = raw×0.1+0, zakres [0, 400], A
+func (m *Charger1_STATIC_OUT) Charger1OutputCurrent() float64
+func (m *Charger1_STATIC_OUT) SetCharger1OutputCurrent(v float64) *Charger1_STATIC_OUT
+func (m *Charger1_STATIC_OUT) RawCharger1OutputCurrent() uint16
+func (m *Charger1_STATIC_OUT) SetRawCharger1OutputCurrent(v uint16) *Charger1_STATIC_OUT
+
+// Charger1HardwareFailure: bity 32|1 BE
+func (m *Charger1_STATIC_OUT) Charger1HardwareFailure() Charger1_STATIC_OUT_Charger1HardwareFailure
+func (m *Charger1_STATIC_OUT) SetCharger1HardwareFailure(v Charger1_STATIC_OUT_Charger1HardwareFailure) *Charger1_STATIC_OUT
+
+// Charger1Temperature: bity 33|1 BE
+func (m *Charger1_STATIC_OUT) Charger1Temperature() Charger1_STATIC_OUT_Charger1Temperature
+func (m *Charger1_STATIC_OUT) SetCharger1Temperature(v Charger1_STATIC_OUT_Charger1Temperature) *Charger1_STATIC_OUT
+
+// Charger1InputVoltage: bity 34|1 BE
+func (m *Charger1_STATIC_OUT) Charger1InputVoltage() Charger1_STATIC_OUT_Charger1InputVoltage
+func (m *Charger1_STATIC_OUT) SetCharger1InputVoltage(v Charger1_STATIC_OUT_Charger1InputVoltage) *Charger1_STATIC_OUT
+
+// Charger1StaringState: bity 35|1 BE
+func (m *Charger1_STATIC_OUT) Charger1StaringState() Charger1_STATIC_OUT_Charger1StaringState
+func (m *Charger1_STATIC_OUT) SetCharger1StaringState(v Charger1_STATIC_OUT_Charger1StaringState) *Charger1_STATIC_OUT
+
+// Charger1CommunicationState: bity 36|1 BE
+func (m *Charger1_STATIC_OUT) Charger1CommunicationState() Charger1_STATIC_OUT_Charger1CommunicationState
+func (m *Charger1_STATIC_OUT) SetCharger1CommunicationState(v Charger1_STATIC_OUT_Charger1CommunicationState) *Charger1_STATIC_OUT
+```
+
+```go
+type Charger1_STATIC_OUT_Charger1HardwareFailure bool
+
+const (
+	Charger1_STATIC_OUT_Charger1HardwareFailure_Normal          Charger1_STATIC_OUT_Charger1HardwareFailure = false
+	Charger1_STATIC_OUT_Charger1HardwareFailure_Hardwarefailure Charger1_STATIC_OUT_Charger1HardwareFailure = true // "Hardware failure"
+)
+```
+
+```go
+type Charger1_STATIC_OUT_Charger1Temperature bool
+
+const (
+	Charger1_STATIC_OUT_Charger1Temperature_Normal             Charger1_STATIC_OUT_Charger1Temperature = false
+	Charger1_STATIC_OUT_Charger1Temperature_Overtempprotection Charger1_STATIC_OUT_Charger1Temperature = true // "Over temp protection"
+)
+```
+
+```go
+type Charger1_STATIC_OUT_Charger1InputVoltage bool
+
+const (
+	Charger1_STATIC_OUT_Charger1InputVoltage_Normal Charger1_STATIC_OUT_Charger1InputVoltage = false
+	Charger1_STATIC_OUT_Charger1InputVoltage_Wrong  Charger1_STATIC_OUT_Charger1InputVoltage = true
+)
+```
+
+```go
+type Charger1_STATIC_OUT_Charger1StaringState bool
+
+const (
+	Charger1_STATIC_OUT_Charger1StaringState_Charging Charger1_STATIC_OUT_Charger1StaringState = false
+	Charger1_STATIC_OUT_Charger1StaringState_Turnoff  Charger1_STATIC_OUT_Charger1StaringState = true // "Turn off"
+)
+```
+
+```go
+type Charger1_STATIC_OUT_Charger1CommunicationState bool
+
+const (
+	Charger1_STATIC_OUT_Charger1CommunicationState_Normal  Charger1_STATIC_OUT_Charger1CommunicationState = false
+	Charger1_STATIC_OUT_Charger1CommunicationState_Timeout Charger1_STATIC_OUT_Charger1CommunicationState = true // "Time-out"
+)
+```
+
+</details>
+
+<details>
+<summary><code>Charger2_STATIC_OUT</code> · 0x18FF50E7 · ext · DLC 8 · Charger2</summary>
+
+```go
+// Charger2OutputVoltage: bity 7|16 BE, fiz = raw×0.1+0, zakres [440, 990], V
+func (m *Charger2_STATIC_OUT) Charger2OutputVoltage() float64
+func (m *Charger2_STATIC_OUT) SetCharger2OutputVoltage(v float64) *Charger2_STATIC_OUT
+func (m *Charger2_STATIC_OUT) RawCharger2OutputVoltage() uint16
+func (m *Charger2_STATIC_OUT) SetRawCharger2OutputVoltage(v uint16) *Charger2_STATIC_OUT
+
+// Charger2OutputCurrent: bity 23|16 BE, fiz = raw×0.1+0, zakres [0, 400], A
+func (m *Charger2_STATIC_OUT) Charger2OutputCurrent() float64
+func (m *Charger2_STATIC_OUT) SetCharger2OutputCurrent(v float64) *Charger2_STATIC_OUT
+func (m *Charger2_STATIC_OUT) RawCharger2OutputCurrent() uint16
+func (m *Charger2_STATIC_OUT) SetRawCharger2OutputCurrent(v uint16) *Charger2_STATIC_OUT
+
+// Charger2HardwareFailure: bity 32|1 BE
+func (m *Charger2_STATIC_OUT) Charger2HardwareFailure() Charger2_STATIC_OUT_Charger2HardwareFailure
+func (m *Charger2_STATIC_OUT) SetCharger2HardwareFailure(v Charger2_STATIC_OUT_Charger2HardwareFailure) *Charger2_STATIC_OUT
+
+// Charger2Temperature: bity 33|1 BE
+func (m *Charger2_STATIC_OUT) Charger2Temperature() Charger2_STATIC_OUT_Charger2Temperature
+func (m *Charger2_STATIC_OUT) SetCharger2Temperature(v Charger2_STATIC_OUT_Charger2Temperature) *Charger2_STATIC_OUT
+
+// Charger2InputVoltage: bity 34|1 BE
+func (m *Charger2_STATIC_OUT) Charger2InputVoltage() Charger2_STATIC_OUT_Charger2InputVoltage
+func (m *Charger2_STATIC_OUT) SetCharger2InputVoltage(v Charger2_STATIC_OUT_Charger2InputVoltage) *Charger2_STATIC_OUT
+
+// Charger2StaringState: bity 35|1 BE
+func (m *Charger2_STATIC_OUT) Charger2StaringState() Charger2_STATIC_OUT_Charger2StaringState
+func (m *Charger2_STATIC_OUT) SetCharger2StaringState(v Charger2_STATIC_OUT_Charger2StaringState) *Charger2_STATIC_OUT
+
+// Charger2CommunicationState: bity 36|1 BE
+func (m *Charger2_STATIC_OUT) Charger2CommunicationState() Charger2_STATIC_OUT_Charger2CommunicationState
+func (m *Charger2_STATIC_OUT) SetCharger2CommunicationState(v Charger2_STATIC_OUT_Charger2CommunicationState) *Charger2_STATIC_OUT
+```
+
+```go
+type Charger2_STATIC_OUT_Charger2HardwareFailure bool
+
+const (
+	Charger2_STATIC_OUT_Charger2HardwareFailure_Normal          Charger2_STATIC_OUT_Charger2HardwareFailure = false
+	Charger2_STATIC_OUT_Charger2HardwareFailure_Hardwarefailure Charger2_STATIC_OUT_Charger2HardwareFailure = true // "Hardware failure"
+)
+```
+
+```go
+type Charger2_STATIC_OUT_Charger2Temperature bool
+
+const (
+	Charger2_STATIC_OUT_Charger2Temperature_Normal             Charger2_STATIC_OUT_Charger2Temperature = false
+	Charger2_STATIC_OUT_Charger2Temperature_Overtempprotection Charger2_STATIC_OUT_Charger2Temperature = true // "Over temp protection"
+)
+```
+
+```go
+type Charger2_STATIC_OUT_Charger2InputVoltage bool
+
+const (
+	Charger2_STATIC_OUT_Charger2InputVoltage_Normal Charger2_STATIC_OUT_Charger2InputVoltage = false
+	Charger2_STATIC_OUT_Charger2InputVoltage_Wrong  Charger2_STATIC_OUT_Charger2InputVoltage = true
+)
+```
+
+```go
+type Charger2_STATIC_OUT_Charger2StaringState bool
+
+const (
+	Charger2_STATIC_OUT_Charger2StaringState_Charging Charger2_STATIC_OUT_Charger2StaringState = false
+	Charger2_STATIC_OUT_Charger2StaringState_Turnoff  Charger2_STATIC_OUT_Charger2StaringState = true // "Turn off"
+)
+```
+
+```go
+type Charger2_STATIC_OUT_Charger2CommunicationState bool
+
+const (
+	Charger2_STATIC_OUT_Charger2CommunicationState_Normal  Charger2_STATIC_OUT_Charger2CommunicationState = false
+	Charger2_STATIC_OUT_Charger2CommunicationState_Timeout Charger2_STATIC_OUT_Charger2CommunicationState = true // "Time-out"
+)
+```
+
+</details>
+
+<details>
+<summary><code>Charger3_STATIC_OUT</code> · 0x18FF50E8 · ext · DLC 8 · Charger3</summary>
+
+```go
+// Charger3OutputVoltage: bity 7|16 BE, fiz = raw×0.1+0, zakres [440, 990], V
+func (m *Charger3_STATIC_OUT) Charger3OutputVoltage() float64
+func (m *Charger3_STATIC_OUT) SetCharger3OutputVoltage(v float64) *Charger3_STATIC_OUT
+func (m *Charger3_STATIC_OUT) RawCharger3OutputVoltage() uint16
+func (m *Charger3_STATIC_OUT) SetRawCharger3OutputVoltage(v uint16) *Charger3_STATIC_OUT
+
+// Charger3OutputCurrent: bity 23|16 BE, fiz = raw×0.1+0, zakres [0, 400], A
+func (m *Charger3_STATIC_OUT) Charger3OutputCurrent() float64
+func (m *Charger3_STATIC_OUT) SetCharger3OutputCurrent(v float64) *Charger3_STATIC_OUT
+func (m *Charger3_STATIC_OUT) RawCharger3OutputCurrent() uint16
+func (m *Charger3_STATIC_OUT) SetRawCharger3OutputCurrent(v uint16) *Charger3_STATIC_OUT
+
+// Charger3HardwareFailure: bity 32|1 BE
+func (m *Charger3_STATIC_OUT) Charger3HardwareFailure() Charger3_STATIC_OUT_Charger3HardwareFailure
+func (m *Charger3_STATIC_OUT) SetCharger3HardwareFailure(v Charger3_STATIC_OUT_Charger3HardwareFailure) *Charger3_STATIC_OUT
+
+// Charger3Temperature: bity 33|1 BE
+func (m *Charger3_STATIC_OUT) Charger3Temperature() Charger3_STATIC_OUT_Charger3Temperature
+func (m *Charger3_STATIC_OUT) SetCharger3Temperature(v Charger3_STATIC_OUT_Charger3Temperature) *Charger3_STATIC_OUT
+
+// Charger3InputVoltage: bity 34|1 BE
+func (m *Charger3_STATIC_OUT) Charger3InputVoltage() Charger3_STATIC_OUT_Charger3InputVoltage
+func (m *Charger3_STATIC_OUT) SetCharger3InputVoltage(v Charger3_STATIC_OUT_Charger3InputVoltage) *Charger3_STATIC_OUT
+
+// Charger3StaringState: bity 35|1 BE
+func (m *Charger3_STATIC_OUT) Charger3StaringState() Charger3_STATIC_OUT_Charger3StaringState
+func (m *Charger3_STATIC_OUT) SetCharger3StaringState(v Charger3_STATIC_OUT_Charger3StaringState) *Charger3_STATIC_OUT
+
+// Charger3CommunicationState: bity 36|1 BE
+func (m *Charger3_STATIC_OUT) Charger3CommunicationState() Charger3_STATIC_OUT_Charger3CommunicationState
+func (m *Charger3_STATIC_OUT) SetCharger3CommunicationState(v Charger3_STATIC_OUT_Charger3CommunicationState) *Charger3_STATIC_OUT
+```
+
+```go
+type Charger3_STATIC_OUT_Charger3HardwareFailure bool
+
+const (
+	Charger3_STATIC_OUT_Charger3HardwareFailure_Normal          Charger3_STATIC_OUT_Charger3HardwareFailure = false
+	Charger3_STATIC_OUT_Charger3HardwareFailure_Hardwarefailure Charger3_STATIC_OUT_Charger3HardwareFailure = true // "Hardware failure"
+)
+```
+
+```go
+type Charger3_STATIC_OUT_Charger3Temperature bool
+
+const (
+	Charger3_STATIC_OUT_Charger3Temperature_Normal             Charger3_STATIC_OUT_Charger3Temperature = false
+	Charger3_STATIC_OUT_Charger3Temperature_Overtempprotection Charger3_STATIC_OUT_Charger3Temperature = true // "Over temp protection"
+)
+```
+
+```go
+type Charger3_STATIC_OUT_Charger3InputVoltage bool
+
+const (
+	Charger3_STATIC_OUT_Charger3InputVoltage_Normal Charger3_STATIC_OUT_Charger3InputVoltage = false
+	Charger3_STATIC_OUT_Charger3InputVoltage_Wrong  Charger3_STATIC_OUT_Charger3InputVoltage = true
+)
+```
+
+```go
+type Charger3_STATIC_OUT_Charger3StaringState bool
+
+const (
+	Charger3_STATIC_OUT_Charger3StaringState_Charging Charger3_STATIC_OUT_Charger3StaringState = false
+	Charger3_STATIC_OUT_Charger3StaringState_Turnoff  Charger3_STATIC_OUT_Charger3StaringState = true // "Turn off"
+)
+```
+
+```go
+type Charger3_STATIC_OUT_Charger3CommunicationState bool
+
+const (
+	Charger3_STATIC_OUT_Charger3CommunicationState_Normal  Charger3_STATIC_OUT_Charger3CommunicationState = false
+	Charger3_STATIC_OUT_Charger3CommunicationState_Timeout Charger3_STATIC_OUT_Charger3CommunicationState = true // "Time-out"
+)
+```
+
+</details>

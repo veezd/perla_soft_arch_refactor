@@ -17506,12 +17506,8 @@ type NodesDescriptor struct {
 	Charger3     *descriptor.Node
 	Converter    *descriptor.Node
 	CoolingBack  *descriptor.Node
-	CoolingBack  *descriptor.Node
-	CoolingLeft  *descriptor.Node
 	CoolingLeft  *descriptor.Node
 	CoolingMotor *descriptor.Node
-	CoolingMotor *descriptor.Node
-	CoolingRight *descriptor.Node
 	CoolingRight *descriptor.Node
 	Dashboard    *descriptor.Node
 	EngineLeft   *descriptor.Node
@@ -19167,30 +19163,26 @@ var nd = &NodesDescriptor{
 	Charger3:     d.Nodes[3],
 	Converter:    d.Nodes[4],
 	CoolingBack:  d.Nodes[5],
-	CoolingBack:  d.Nodes[6],
-	CoolingLeft:  d.Nodes[7],
-	CoolingLeft:  d.Nodes[8],
-	CoolingMotor: d.Nodes[9],
-	CoolingMotor: d.Nodes[10],
-	CoolingRight: d.Nodes[11],
-	CoolingRight: d.Nodes[12],
-	Dashboard:    d.Nodes[13],
-	EngineLeft:   d.Nodes[14],
-	EngineRight:  d.Nodes[15],
-	JETSON:       d.Nodes[16],
-	LightsFL:     d.Nodes[17],
-	LightsFR:     d.Nodes[18],
-	LightsRL:     d.Nodes[19],
-	LightsRR:     d.Nodes[20],
-	MPPT:         d.Nodes[21],
-	Pedals:       d.Nodes[22],
-	RCD:          d.Nodes[23],
-	SafeState:    d.Nodes[24],
-	SensorFL:     d.Nodes[25],
-	SensorFR:     d.Nodes[26],
-	SensorRL:     d.Nodes[27],
-	SensorRR:     d.Nodes[28],
-	SmallBMS:     d.Nodes[29],
+	CoolingLeft:  d.Nodes[6],
+	CoolingMotor: d.Nodes[7],
+	CoolingRight: d.Nodes[8],
+	Dashboard:    d.Nodes[9],
+	EngineLeft:   d.Nodes[10],
+	EngineRight:  d.Nodes[11],
+	JETSON:       d.Nodes[12],
+	LightsFL:     d.Nodes[13],
+	LightsFR:     d.Nodes[14],
+	LightsRL:     d.Nodes[15],
+	LightsRR:     d.Nodes[16],
+	MPPT:         d.Nodes[17],
+	Pedals:       d.Nodes[18],
+	RCD:          d.Nodes[19],
+	SafeState:    d.Nodes[20],
+	SensorFL:     d.Nodes[21],
+	SensorFR:     d.Nodes[22],
+	SensorRL:     d.Nodes[23],
+	SensorRR:     d.Nodes[24],
+	SmallBMS:     d.Nodes[25],
 }
 
 var md = &MessagesDescriptor{
@@ -29206,27 +29198,11 @@ var d = (*descriptor.Database)(&descriptor.Database{
 			Description: (string)(""),
 		}),
 		(*descriptor.Node)(&descriptor.Node{
-			Name:        (string)("CoolingBack"),
-			Description: (string)(""),
-		}),
-		(*descriptor.Node)(&descriptor.Node{
-			Name:        (string)("CoolingLeft"),
-			Description: (string)(""),
-		}),
-		(*descriptor.Node)(&descriptor.Node{
 			Name:        (string)("CoolingLeft"),
 			Description: (string)(""),
 		}),
 		(*descriptor.Node)(&descriptor.Node{
 			Name:        (string)("CoolingMotor"),
-			Description: (string)(""),
-		}),
-		(*descriptor.Node)(&descriptor.Node{
-			Name:        (string)("CoolingMotor"),
-			Description: (string)(""),
-		}),
-		(*descriptor.Node)(&descriptor.Node{
-			Name:        (string)("CoolingRight"),
 			Description: (string)(""),
 		}),
 		(*descriptor.Node)(&descriptor.Node{
