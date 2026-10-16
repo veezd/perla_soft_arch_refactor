@@ -2,9 +2,23 @@ syntax = "proto3";
 
 package can.v1;
 
+option go_package = "grpc-gen/can/v1";
+
+import "google/protobuf/timestamp.proto";
+
+service test_przesylu {
+  rpc GetFrame(CanFrame) returns (CanFrame) {}
+}
+
+message Signal {
+  string name = 1;
+  double value = 2;
+  string unit = 3;
+}
+
 message CanFrame {
-  uint32 can_id = 1;
-  bytes data = 2;
-  bool is_fd = 3;
-  uint32 flags = 4;
+  bytes rawFrame = 1;
+  string name = 2;
+  repeated Signal signals = 3;
+  google.protobuf.Timestamp timestamp = 4;
 }
