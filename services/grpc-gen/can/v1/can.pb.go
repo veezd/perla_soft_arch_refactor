@@ -7,13 +7,12 @@
 package canv1
 
 import (
-	reflect "reflect"
-	sync "sync"
-	unsafe "unsafe"
-
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
+	reflect "reflect"
+	sync "sync"
+	unsafe "unsafe"
 )
 
 const (
@@ -22,6 +21,50 @@ const (
 	// Verify that runtime/protoimpl is sufficiently up-to-date.
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
+
+type Subscribe struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FrameIds      []uint32               `protobuf:"varint,1,rep,packed,name=frame_ids,json=frameIds,proto3" json:"frame_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Subscribe) Reset() {
+	*x = Subscribe{}
+	mi := &file_can_v1_can_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Subscribe) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Subscribe) ProtoMessage() {}
+
+func (x *Subscribe) ProtoReflect() protoreflect.Message {
+	mi := &file_can_v1_can_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Subscribe.ProtoReflect.Descriptor instead.
+func (*Subscribe) Descriptor() ([]byte, []int) {
+	return file_can_v1_can_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *Subscribe) GetFrameIds() []uint32 {
+	if x != nil {
+		return x.FrameIds
+	}
+	return nil
+}
 
 type Signal struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -34,7 +77,7 @@ type Signal struct {
 
 func (x *Signal) Reset() {
 	*x = Signal{}
-	mi := &file_can_v1_can_proto_msgTypes[0]
+	mi := &file_can_v1_can_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -46,7 +89,7 @@ func (x *Signal) String() string {
 func (*Signal) ProtoMessage() {}
 
 func (x *Signal) ProtoReflect() protoreflect.Message {
-	mi := &file_can_v1_can_proto_msgTypes[0]
+	mi := &file_can_v1_can_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -59,7 +102,7 @@ func (x *Signal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Signal.ProtoReflect.Descriptor instead.
 func (*Signal) Descriptor() ([]byte, []int) {
-	return file_can_v1_can_proto_rawDescGZIP(), []int{0}
+	return file_can_v1_can_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *Signal) GetName() string {
@@ -83,31 +126,32 @@ func (x *Signal) GetUnit() string {
 	return ""
 }
 
-type CanFrame struct {
+type DecodedFrame struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	RawFrame      []byte                 `protobuf:"bytes,1,opt,name=rawFrame,proto3" json:"rawFrame,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Signals       []*Signal              `protobuf:"bytes,3,rep,name=signals,proto3" json:"signals,omitempty"`
-	Timestamp     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	FrameId       uint32                 `protobuf:"varint,1,opt,name=frame_id,json=frameId,proto3" json:"frame_id,omitempty"`
+	RawData       []byte                 `protobuf:"bytes,2,opt,name=raw_data,json=rawData,proto3" json:"raw_data,omitempty"`
+	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	Signals       []*Signal              `protobuf:"bytes,4,rep,name=signals,proto3" json:"signals,omitempty"`
+	Timestamp     *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *CanFrame) Reset() {
-	*x = CanFrame{}
-	mi := &file_can_v1_can_proto_msgTypes[1]
+func (x *DecodedFrame) Reset() {
+	*x = DecodedFrame{}
+	mi := &file_can_v1_can_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *CanFrame) String() string {
+func (x *DecodedFrame) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*CanFrame) ProtoMessage() {}
+func (*DecodedFrame) ProtoMessage() {}
 
-func (x *CanFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_can_v1_can_proto_msgTypes[1]
+func (x *DecodedFrame) ProtoReflect() protoreflect.Message {
+	mi := &file_can_v1_can_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -118,33 +162,40 @@ func (x *CanFrame) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use CanFrame.ProtoReflect.Descriptor instead.
-func (*CanFrame) Descriptor() ([]byte, []int) {
-	return file_can_v1_can_proto_rawDescGZIP(), []int{1}
+// Deprecated: Use DecodedFrame.ProtoReflect.Descriptor instead.
+func (*DecodedFrame) Descriptor() ([]byte, []int) {
+	return file_can_v1_can_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *CanFrame) GetRawFrame() []byte {
+func (x *DecodedFrame) GetFrameId() uint32 {
 	if x != nil {
-		return x.RawFrame
+		return x.FrameId
+	}
+	return 0
+}
+
+func (x *DecodedFrame) GetRawData() []byte {
+	if x != nil {
+		return x.RawData
 	}
 	return nil
 }
 
-func (x *CanFrame) GetName() string {
+func (x *DecodedFrame) GetName() string {
 	if x != nil {
 		return x.Name
 	}
 	return ""
 }
 
-func (x *CanFrame) GetSignals() []*Signal {
+func (x *DecodedFrame) GetSignals() []*Signal {
 	if x != nil {
 		return x.Signals
 	}
 	return nil
 }
 
-func (x *CanFrame) GetTimestamp() *timestamppb.Timestamp {
+func (x *DecodedFrame) GetTimestamp() *timestamppb.Timestamp {
 	if x != nil {
 		return x.Timestamp
 	}
@@ -155,20 +206,23 @@ var File_can_v1_can_proto protoreflect.FileDescriptor
 
 const file_can_v1_can_proto_rawDesc = "" +
 	"\n" +
-	"\x10can/v1/can.proto\x12\x06can.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"F\n" +
+	"\x10can/v1/can.proto\x12\x06can.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"(\n" +
+	"\tSubscribe\x12\x1b\n" +
+	"\tframe_ids\x18\x01 \x03(\rR\bframeIds\"F\n" +
 	"\x06Signal\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x01R\x05value\x12\x12\n" +
-	"\x04unit\x18\x03 \x01(\tR\x04unit\"\x9e\x01\n" +
-	"\bCanFrame\x12\x1a\n" +
-	"\brawFrame\x18\x01 \x01(\fR\brawFrame\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x12(\n" +
-	"\asignals\x18\x03 \x03(\v2\x0e.can.v1.SignalR\asignals\x128\n" +
-	"\ttimestamp\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp2A\n" +
-	"\rtest_przesylu\x120\n" +
-	"\bGetFrame\x12\x10.can.v1.CanFrame\x1a\x10.can.v1.CanFrame\"\x00B\x8c\x01\n" +
+	"\x04unit\x18\x03 \x01(\tR\x04unit\"\xbc\x01\n" +
+	"\fDecodedFrame\x12\x19\n" +
+	"\bframe_id\x18\x01 \x01(\rR\aframeId\x12\x19\n" +
+	"\braw_data\x18\x02 \x01(\fR\arawData\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12(\n" +
+	"\asignals\x18\x04 \x03(\v2\x0e.can.v1.SignalR\asignals\x128\n" +
+	"\ttimestamp\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp2G\n" +
+	"\tCanBridge\x12:\n" +
+	"\vSubscribeTo\x12\x11.can.v1.Subscribe\x1a\x14.can.v1.DecodedFrame\"\x000\x01B\x91\x01\n" +
 	"\n" +
-	"com.can.v1B\bCanProtoP\x01Z;github.com/Eko-Energia/Perla-main/services/gen/can/v1;canv1\xa2\x02\x03CXX\xaa\x02\x06Can.V1\xca\x02\x06Can\\V1\xe2\x02\x12Can\\V1\\GPBMetadata\xea\x02\aCan::V1b\x06proto3"
+	"com.can.v1B\bCanProtoP\x01Z@github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1;canv1\xa2\x02\x03CXX\xaa\x02\x06Can.V1\xca\x02\x06Can\\V1\xe2\x02\x12Can\\V1\\GPBMetadata\xea\x02\aCan::V1b\x06proto3"
 
 var (
 	file_can_v1_can_proto_rawDescOnce sync.Once
@@ -182,17 +236,18 @@ func file_can_v1_can_proto_rawDescGZIP() []byte {
 	return file_can_v1_can_proto_rawDescData
 }
 
-var file_can_v1_can_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_can_v1_can_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_can_v1_can_proto_goTypes = []any{
-	(*Signal)(nil),                // 0: can.v1.Signal
-	(*CanFrame)(nil),              // 1: can.v1.CanFrame
-	(*timestamppb.Timestamp)(nil), // 2: google.protobuf.Timestamp
+	(*Subscribe)(nil),             // 0: can.v1.Subscribe
+	(*Signal)(nil),                // 1: can.v1.Signal
+	(*DecodedFrame)(nil),          // 2: can.v1.DecodedFrame
+	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
 }
 var file_can_v1_can_proto_depIdxs = []int32{
-	0, // 0: can.v1.CanFrame.signals:type_name -> can.v1.Signal
-	2, // 1: can.v1.CanFrame.timestamp:type_name -> google.protobuf.Timestamp
-	1, // 2: can.v1.test_przesylu.GetFrame:input_type -> can.v1.CanFrame
-	1, // 3: can.v1.test_przesylu.GetFrame:output_type -> can.v1.CanFrame
+	1, // 0: can.v1.DecodedFrame.signals:type_name -> can.v1.Signal
+	3, // 1: can.v1.DecodedFrame.timestamp:type_name -> google.protobuf.Timestamp
+	0, // 2: can.v1.CanBridge.SubscribeTo:input_type -> can.v1.Subscribe
+	2, // 3: can.v1.CanBridge.SubscribeTo:output_type -> can.v1.DecodedFrame
 	3, // [3:4] is the sub-list for method output_type
 	2, // [2:3] is the sub-list for method input_type
 	2, // [2:2] is the sub-list for extension type_name
@@ -211,7 +266,7 @@ func file_can_v1_can_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_can_v1_can_proto_rawDesc), len(file_can_v1_can_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

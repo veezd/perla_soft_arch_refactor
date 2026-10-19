@@ -7,7 +7,7 @@
 package healthv1
 
 import (
-	v1 "github.com/Eko-Energia/Perla-main/services/gen/common/v1"
+	v1 "github.com/Eko-Energia/Perla-main/services/grpc-gen/common/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -559,8 +559,8 @@ const file_health_v1_health_proto_rawDesc = "" +
 	"\x1bCAN_BUS_STATE_ERROR_WARNING\x10\x02\x12\x1f\n" +
 	"\x1bCAN_BUS_STATE_ERROR_PASSIVE\x10\x03\x12\x19\n" +
 	"\x15CAN_BUS_STATE_BUS_OFF\x10\x04\x12\x1c\n" +
-	"\x18CAN_BUS_STATE_IFACE_DOWN\x10\x05B\xa4\x01\n" +
-	"\rcom.health.v1B\vHealthProtoP\x01ZAgithub.com/Eko-Energia/Perla-main/services/gen/health/v1;healthv1\xa2\x02\x03HXX\xaa\x02\tHealth.V1\xca\x02\tHealth\\V1\xe2\x02\x15Health\\V1\\GPBMetadata\xea\x02\n" +
+	"\x18CAN_BUS_STATE_IFACE_DOWN\x10\x05B\xa9\x01\n" +
+	"\rcom.health.v1B\vHealthProtoP\x01ZFgithub.com/Eko-Energia/Perla-main/services/grpc-gen/health/v1;healthv1\xa2\x02\x03HXX\xaa\x02\tHealth.V1\xca\x02\tHealth\\V1\xe2\x02\x15Health\\V1\\GPBMetadata\xea\x02\n" +
 	"Health::V1b\x06proto3"
 
 var (

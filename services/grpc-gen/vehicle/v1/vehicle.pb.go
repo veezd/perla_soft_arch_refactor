@@ -7,7 +7,7 @@
 package vehiclev1
 
 import (
-	v1 "github.com/Eko-Energia/Perla-main/services/gen/common/v1"
+	v1 "github.com/Eko-Energia/Perla-main/services/grpc-gen/common/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -568,8 +568,8 @@ const file_vehicle_v1_vehicle_proto_rawDesc = "" +
 	"\x0fTURN_SIGNAL_OFF\x10\x01\x12\x14\n" +
 	"\x10TURN_SIGNAL_ONCE\x10\x02\x12\x12\n" +
 	"\x0eTURN_SIGNAL_ON\x10\x03\x12\x17\n" +
-	"\x13TURN_SIGNAL_UNKNOWN\x10\x04B\xac\x01\n" +
-	"\x0ecom.vehicle.v1B\fVehicleProtoP\x01ZCgithub.com/Eko-Energia/Perla-main/services/gen/vehicle/v1;vehiclev1\xa2\x02\x03VXX\xaa\x02\n" +
+	"\x13TURN_SIGNAL_UNKNOWN\x10\x04B\xb1\x01\n" +
+	"\x0ecom.vehicle.v1B\fVehicleProtoP\x01ZHgithub.com/Eko-Energia/Perla-main/services/grpc-gen/vehicle/v1;vehiclev1\xa2\x02\x03VXX\xaa\x02\n" +
 	"Vehicle.V1\xca\x02\n" +
 	"Vehicle\\V1\xe2\x02\x16Vehicle\\V1\\GPBMetadata\xea\x02\vVehicle::V1b\x06proto3"
 

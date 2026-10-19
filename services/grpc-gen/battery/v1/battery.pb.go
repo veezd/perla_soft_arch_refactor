@@ -7,7 +7,7 @@
 package batteryv1
 
 import (
-	v1 "github.com/Eko-Energia/Perla-main/services/gen/common/v1"
+	v1 "github.com/Eko-Energia/Perla-main/services/grpc-gen/common/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -304,8 +304,8 @@ const file_battery_v1_battery_proto_rawDesc = "" +
 	"\x1aSTALE_REASON_JK_COMM_ERROR\x10\x01\x12 \n" +
 	"\x1cSTALE_REASON_INVALID_VOLTAGE\x10\x02\x12\x1f\n" +
 	"\x1bSTALE_REASON_SIGNAL_MISSING\x10\x03\x12\x1f\n" +
-	"\x1bSTALE_REASON_NO_FRESH_FRAME\x10\x04B\xac\x01\n" +
-	"\x0ecom.battery.v1B\fBatteryProtoP\x01ZCgithub.com/Eko-Energia/Perla-main/services/gen/battery/v1;batteryv1\xa2\x02\x03BXX\xaa\x02\n" +
+	"\x1bSTALE_REASON_NO_FRESH_FRAME\x10\x04B\xb1\x01\n" +
+	"\x0ecom.battery.v1B\fBatteryProtoP\x01ZHgithub.com/Eko-Energia/Perla-main/services/grpc-gen/battery/v1;batteryv1\xa2\x02\x03BXX\xaa\x02\n" +
 	"Battery.V1\xca\x02\n" +
 	"Battery\\V1\xe2\x02\x16Battery\\V1\\GPBMetadata\xea\x02\vBattery::V1b\x06proto3"
 

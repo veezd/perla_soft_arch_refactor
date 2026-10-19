@@ -7,10 +7,10 @@
 package displayv1
 
 import (
-	v1 "github.com/Eko-Energia/Perla-main/services/gen/common/v1"
-	v12 "github.com/Eko-Energia/Perla-main/services/gen/faults/v1"
-	v13 "github.com/Eko-Energia/Perla-main/services/gen/health/v1"
-	v11 "github.com/Eko-Energia/Perla-main/services/gen/vehicle/v1"
+	v1 "github.com/Eko-Energia/Perla-main/services/grpc-gen/common/v1"
+	v12 "github.com/Eko-Energia/Perla-main/services/grpc-gen/faults/v1"
+	v13 "github.com/Eko-Energia/Perla-main/services/grpc-gen/health/v1"
+	v11 "github.com/Eko-Energia/Perla-main/services/grpc-gen/vehicle/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -654,8 +654,8 @@ const file_display_v1_display_proto_rawDesc = "" +
 	"\tfreshness\x18\x02 \x01(\x0e2\x14.common.v1.FreshnessR\tfreshness\x12\x1a\n" +
 	"\bwarnings\x18\x03 \x03(\tR\bwarnings\x12 \n" +
 	"\fdata_link_ok\x18\x04 \x01(\bR\n" +
-	"dataLinkOkB\xac\x01\n" +
-	"\x0ecom.display.v1B\fDisplayProtoP\x01ZCgithub.com/Eko-Energia/Perla-main/services/gen/display/v1;displayv1\xa2\x02\x03DXX\xaa\x02\n" +
+	"dataLinkOkB\xb1\x01\n" +
+	"\x0ecom.display.v1B\fDisplayProtoP\x01ZHgithub.com/Eko-Energia/Perla-main/services/grpc-gen/display/v1;displayv1\xa2\x02\x03DXX\xaa\x02\n" +
 	"Display.V1\xca\x02\n" +
 	"Display\\V1\xe2\x02\x16Display\\V1\\GPBMetadata\xea\x02\vDisplay::V1b\x06proto3"
 

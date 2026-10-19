@@ -1,4 +1,4 @@
-package canHandler
+package internal
 
 import (
 	"context"

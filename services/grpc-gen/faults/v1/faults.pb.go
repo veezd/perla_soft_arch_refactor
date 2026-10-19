@@ -7,7 +7,7 @@
 package faultsv1
 
 import (
-	v1 "github.com/Eko-Energia/Perla-main/services/gen/common/v1"
+	v1 "github.com/Eko-Energia/Perla-main/services/grpc-gen/common/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -385,8 +385,8 @@ const file_faults_v1_faults_proto_rawDesc = "" +
 	"\x1cFAULT_EVENT_TYPE_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17FAULT_EVENT_TYPE_RAISED\x10\x01\x12\x1c\n" +
 	"\x18FAULT_EVENT_TYPE_CHANGED\x10\x02\x12\x1c\n" +
-	"\x18FAULT_EVENT_TYPE_CLEARED\x10\x03B\xa4\x01\n" +
-	"\rcom.faults.v1B\vFaultsProtoP\x01ZAgithub.com/Eko-Energia/Perla-main/services/gen/faults/v1;faultsv1\xa2\x02\x03FXX\xaa\x02\tFaults.V1\xca\x02\tFaults\\V1\xe2\x02\x15Faults\\V1\\GPBMetadata\xea\x02\n" +
+	"\x18FAULT_EVENT_TYPE_CLEARED\x10\x03B\xa9\x01\n" +
+	"\rcom.faults.v1B\vFaultsProtoP\x01ZFgithub.com/Eko-Energia/Perla-main/services/grpc-gen/faults/v1;faultsv1\xa2\x02\x03FXX\xaa\x02\tFaults.V1\xca\x02\tFaults\\V1\xe2\x02\x15Faults\\V1\\GPBMetadata\xea\x02\n" +
 	"Faults::V1b\x06proto3"
 
 var (

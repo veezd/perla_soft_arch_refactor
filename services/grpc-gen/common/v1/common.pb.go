@@ -173,8 +173,8 @@ const file_common_v1_common_proto_rawDesc = "" +
 	"\x15FRESHNESS_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fFRESHNESS_FRESH\x10\x01\x12\x13\n" +
 	"\x0fFRESHNESS_STALE\x10\x02\x12\x15\n" +
-	"\x11FRESHNESS_MISSING\x10\x03B\xa4\x01\n" +
-	"\rcom.common.v1B\vCommonProtoP\x01ZAgithub.com/Eko-Energia/Perla-main/services/gen/common/v1;commonv1\xa2\x02\x03CXX\xaa\x02\tCommon.V1\xca\x02\tCommon\\V1\xe2\x02\x15Common\\V1\\GPBMetadata\xea\x02\n" +
+	"\x11FRESHNESS_MISSING\x10\x03B\xa9\x01\n" +
+	"\rcom.common.v1B\vCommonProtoP\x01ZFgithub.com/Eko-Energia/Perla-main/services/grpc-gen/common/v1;commonv1\xa2\x02\x03CXX\xaa\x02\tCommon.V1\xca\x02\tCommon\\V1\xe2\x02\x15Common\\V1\\GPBMetadata\xea\x02\n" +
 	"Common::V1b\x06proto3"
 
 var (
