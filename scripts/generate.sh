@@ -15,8 +15,8 @@ if ! command -v go >/dev/null 2>&1; then
 fi
 
 # Czyszczenie GO (chodzi o pliki .proto generowane)
-rm -rf "$ROOT_DIR/services/gen"
-mkdir -p "$ROOT_DIR/services/gen"
+rm -rf "$ROOT_DIR/services/grpc-gen"
+mkdir -p "$ROOT_DIR/services/grpc-gen"
 
 # Czyszczenie pythona
 rm -rf "$ROOT_DIR/tools/gen"
@@ -26,5 +26,6 @@ mkdir -p "$ROOT_DIR/tools/gen"
 buf generate --template "$ROOT_DIR/buf.gen.yaml"
 
 # Generuje kod z pliku DBC zeby can-bridge mogl sobie latwo dekodowac CAN'a
-# cantool przyjmuje katalog (nie plik) i musi byc uruchomiony w module can-bridge (tam jest zaleznosc go.einride.tech/can)
-(cd "$ROOT_DIR/services/can-bridge" && go run go.einride.tech/can/cmd/cantool generate ../../can-db generated)
+# cantool przyjmuje katalog (nie plik). Wersja przypieta (@v...) zeby zaleznosci cantoola nie trafialy do go.mod,
+# trzymac zgodnie z go.einride.tech/can w services/go.mod
+(cd "$ROOT_DIR/services/can-bridge" && go run go.einride.tech/can/cmd/cantool@v0.17.0 generate ../../can-db internal/can-dbc-gen)

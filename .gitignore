@@ -1,5 +1,8 @@
-services/gen
-services/pkg
+# Kod generowany przez scripts/generate.sh, nie commitowac
+services/grpc-gen/
+*.dbc.go
 tools/gen
+
+services/pkg
 build/
 dist/

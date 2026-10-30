@@ -4,24 +4,71 @@ package can.v1;
 
 import "google/protobuf/timestamp.proto";
 
-service CanBridge {
-  rpc SubscribeTo(Subscribe) returns (stream DecodedFrame) {}
+// Most miedzy fizyczna magistrala CAN a mikroserwisami na urzadzeniu.
+service CanBridgeService {
+  // Jeden dlugo zyjacy strumien na klienta. Klient w dowolnym momencie dodaje/usuwa
+  // ID ramek, serwer wysyla tylko zasubskrybowane ramki z wybranych zrodel. ID spoza
+  // DBC sa pomijane (ostrzezenie w logach), poprawne ID z tego samego zadania sa subskrybowane.
+  // Po kazdym add serwer od razu wysyla jedna, najswiezsza znana ramke kazdego ID
+  // z wybranych zrodel (jesli juz jakas byla), bez czekania na nastepna z magistrali.
+  // Taka ramka ma oryginalny timestamp odebrania, z niego klient ocenia jej wiek.
+  // Cache nie wygasa.
+  rpc Subscribe(stream SubscribeRequest) returns (stream SubscribeResponse);
+
+  // Koduje ramke wedlug DBC i wysyla ja na magistrale.
+  // INVALID_ARGUMENT: nieznane ID/sygnal, wartosc poza zakresem z DBC.
+  // UNAVAILABLE: blad zapisu na magistrale.
+  rpc Transmit(TransmitRequest) returns (TransmitResponse);
 }
 
-message Subscribe {
-  repeated uint32 frame_ids = 1;
+message SubscribeRequest {
+  oneof action {
+    Subscription add = 1; // ponowne add tego samego ID nadpisuje jego zrodla
+    FrameIds remove = 2; // usuwa ID ze wszystkich zrodel
+  }
+}
+
+message Subscription {
+  repeated uint32 ids = 1;
+  repeated FrameSource sources = 2; // puste = oba zrodla
+}
+
+message FrameIds {
+  repeated uint32 ids = 1;
+}
+
+message SubscribeResponse {
+  Frame frame = 1;
+  FrameSource source = 2;
+}
+
+enum FrameSource {
+  FRAME_SOURCE_UNSPECIFIED = 0;
+  // Ramka statusowa od innego wezla na magistrali.
+  FRAME_SOURCE_RECEIVED = 1;
+  // Ramka sterujaca nadana z tego urzadzenia (Transmit can-bridge albo inny lokalny
+  // proces piszacy bezposrednio do SocketCAN, np. cansend).
+  FRAME_SOURCE_TRANSMITTED = 2;
+}
+
+message TransmitRequest {
+  Frame frame = 1; // wymagane: id i signals; pozostale pola opisane w Frame
+}
+
+message TransmitResponse {}
+
+// Zdekodowana ramka CAN. Ta sama struktura sluzy do odbioru i do nadawania.
+message Frame {
+  uint32 id = 1; // ID z DBC (extended bez flagi bitu 31, np. 0x18FF50E5)
+  string name = 2; // przy Transmit opcjonalne, jesli podane musi zgadzac sie z DBC
+  repeated Signal signals = 3; // przy Transmit pominiete sygnaly maja wartosc domyslna z DBC
+  bytes raw_data = 4; // tylko odbior, ignorowane przy Transmit
+  google.protobuf.Timestamp timestamp = 5; // czas odebrania przez can-bridge, ignorowane przy Transmit
 }
 
 message Signal {
   string name = 1;
-  double value = 2;
-  string unit = 3;
-}
-
-message DecodedFrame {
-  uint32 frame_id = 1;
-  bytes raw_data = 2;
-  string name = 3;
-  repeated Signal signals = 4;
-  google.protobuf.Timestamp timestamp = 5;
+  double value = 2; // wartosc fizyczna: raw * scale + offset
+  string unit = 3; // tylko odbior
+  string label = 4; // opis wartosci z VAL_ (np. "P"), tylko odbior
 }
