@@ -116,3 +116,24 @@ def test_real_clock_hits_deadlines():
     records = eng.drain()
     gaps = [b.t - a.t for a, b in zip(records, records[1:])]
     assert eng.finished and all(abs(g - 0.02) < 0.002 for g in gaps)
+
+
+class ExplodingSchedule(ListSchedule):
+    def peek(self):
+        if self.i == 1:
+            raise ValueError("boom")
+        return super().peek()
+
+
+def test_unexpected_error_stops_run_and_is_reported():
+    eng = SendEngine(FakeClock())
+    eng.run(ExplodingSchedule([0, 1, 2]), ListSink())
+    assert eng.error == "ValueError: boom"
+    assert not eng.finished and eng.stats.sent == 1
+
+
+def test_error_cleared_on_next_run():
+    eng = SendEngine(FakeClock())
+    eng.run(ExplodingSchedule([0, 1]), ListSink())
+    eng.run(ListSchedule([0]), ListSink())
+    assert eng.error is None and eng.finished

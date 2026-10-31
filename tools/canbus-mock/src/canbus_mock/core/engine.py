@@ -71,6 +71,7 @@ class SendEngine:
         self._thread: threading.Thread | None = None
         self.stats = Stats()
         self.finished = False
+        self.error: str | None = None
 
     @property
     def running(self) -> bool:
@@ -98,9 +99,17 @@ class SendEngine:
         return out
 
     def run(self, schedule: Schedule, sink: Sink, speed: float = 1.0) -> None:
-        """The send loop, on the calling thread. A frame is advanced only after it is sent."""
-        clock, cancel, stats = self._clock, self._cancel, self.stats
+        """The send loop, on the calling thread. An unexpected error ends the run and lands in `error`."""
         self.finished = False
+        self.error = None
+        try:
+            self._loop(schedule, sink, speed)
+        except Exception as e:  # noqa: BLE001 - reported to the GUI instead of killing the thread silently
+            self.error = f"{type(e).__name__}: {e}"
+
+    def _loop(self, schedule: Schedule, sink: Sink, speed: float) -> None:
+        """A frame is advanced only after it is sent."""
+        clock, cancel, stats = self._clock, self._cancel, self.stats
         anchor_t = clock.now()
         anchor_at: float | None = None
         while not cancel.is_set():

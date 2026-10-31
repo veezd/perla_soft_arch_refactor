@@ -16,15 +16,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from canbus_mock.gui.mode_view import section
 from canbus_mock.gui.theme import BACKGROUND, PRESETS, Theme
 
 BITRATES = (125_000, 250_000, 500_000, 1_000_000)
-
-
-def section(text: str) -> QLabel:
-    label = QLabel(f"[ {text.upper()} ]")
-    label.setProperty("role", "section")
-    return label
 
 
 class SettingsDialog(QDialog):
@@ -42,7 +37,7 @@ class SettingsDialog(QDialog):
         row = QHBoxLayout()
         self._swatches: list[QPushButton] = []
         for name, color in PRESETS.items():
-            b = QPushButton(f"■ {name}")
+            b = QPushButton(f"█ {name}")
             b.setCheckable(True)
             b.setStyleSheet(
                 f"QPushButton {{ color: {color}; }}"

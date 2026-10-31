@@ -9,6 +9,7 @@ A PySide6 desktop tool that transmits raw CAN frames on a SocketCAN interface. I
 ## Commands (run from this directory)
 - `uv run canbus-mock` starts the app.
 - `uv run pytest` runs the core unit tests.
+- `uv run python -m canbus_mock.gui.snapshot OUT.png [--mode generator] [--recording PATH] [--phosphor HEX]` renders the window offscreen to a PNG. Use it to look at any UI change.
 - `sudo ./scripts/setup-vcan.sh` creates and raises `vcan0`. `candump -ta vcan0` (can-utils) shows what the app sends.
 
 ## Invariants
