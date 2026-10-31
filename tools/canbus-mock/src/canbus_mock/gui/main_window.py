@@ -65,6 +65,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self.bus_log = BusLogDock(self)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.bus_log)
+        self.resizeDocks([self.bus_log], [230], Qt.Orientation.Vertical)
         self._build_statusbar()
         self.overlay = CrtOverlay(self)
         self.overlay.set_enabled(current_theme().crt)
@@ -159,7 +160,10 @@ class MainWindow(QMainWindow):
         self.message_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         sb.addWidget(self.state_label)
         sb.addWidget(self.load_label)
-        sb.addWidget(self.message_label, 1)
+        sb.addWidget(self.message_label)
+        filler = QWidget()
+        filler.setStyleSheet("background: transparent;")
+        sb.addWidget(filler, 1)
         glow(self.state_label)
         self._message_timer = QTimer(self, singleShot=True, timeout=lambda: self._set_message("", ""))
 
@@ -207,7 +211,7 @@ class MainWindow(QMainWindow):
 
     def _halt(self) -> None:
         self.engine.stop()
-        self._drain()
+        self._consume_records()
         if self.sink is not None:
             self.sink.close()
             self.sink = None
@@ -229,6 +233,13 @@ class MainWindow(QMainWindow):
         self._update_load()
 
     def _drain(self) -> None:
+        self._consume_records()
+        if self.run_state == "running":
+            self._update_load()
+            if not self.engine.running:
+                self._on_engine_ended()
+
+    def _consume_records(self) -> None:
         records = self.engine.drain()
         if records:
             self.bus_log.append(records)
@@ -241,10 +252,6 @@ class MainWindow(QMainWindow):
                 self._window.popleft()
         s = self.engine.stats
         self.bus_log.set_counters(len(self._window) if self.run_state == "running" else 0, s.sent, s.late, s.errors)
-        if self.run_state == "running":
-            self._update_load()
-            if not self.engine.running:
-                self._on_engine_ended()
 
     def _on_engine_ended(self) -> None:
         error, finished = self.engine.error, self.engine.finished

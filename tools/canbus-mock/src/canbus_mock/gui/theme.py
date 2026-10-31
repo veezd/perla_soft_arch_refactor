@@ -152,7 +152,6 @@ def build_qss(theme: Theme) -> str:
     c["bg"] = BACKGROUND
     arrow_down = _icon("down", '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5"><path d="M0 0h8L4 5z" fill="COLOR"/></svg>', shade(theme, DIM))
     arrow_up = _icon("up", '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="5"><path d="M0 5h8L4 0z" fill="COLOR"/></svg>', shade(theme, DIM))
-    check = _icon("check", '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="COLOR"/></svg>', QColor(BACKGROUND))
     return f"""
 * {{ outline: 0; }}
 QWidget {{ background: {c['bg']}; color: {c['text']}; selection-background-color: {c['text']}; selection-color: {c['bg']}; }}
@@ -191,10 +190,11 @@ QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: url({arrow_up}); }}
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: url({arrow_down}); }}
 
 QCheckBox, QRadioButton {{ spacing: 8px; background: transparent; }}
-QCheckBox::indicator, QRadioButton::indicator {{ width: 12px; height: 12px; border: 1px solid {c['dim']}; background: {c['bg']}; }}
+QCheckBox::indicator, QRadioButton::indicator, QTreeView::indicator, QTableView::indicator {{ width: 12px; height: 12px; border: 1px solid {c['dim']}; background: {c['bg']}; }}
 QRadioButton::indicator {{ border-radius: 7px; }}
-QCheckBox::indicator:checked, QRadioButton::indicator:checked {{ background: {c['text']}; border-color: {c['text']}; image: url({check}); }}
-QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {c['text']}; }}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked, QTreeView::indicator:checked, QTableView::indicator:checked {{ background: {c['text']}; border-color: {c['text']}; }}
+QTreeView::indicator:indeterminate {{ background: {c['border']}; border-color: {c['dim']}; }}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover, QTreeView::indicator:hover {{ border-color: {c['text']}; }}
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ border-color: {c['grid']}; }}
 
 QTableView, QTreeView, QListView {{ background: {c['bg']}; alternate-background-color: {c['field']}; gridline-color: {c['grid']}; border: 1px solid {c['border']}; }}
