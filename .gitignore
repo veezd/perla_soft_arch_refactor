@@ -23,6 +23,8 @@ perla.local.yaml
 __pycache__/
 .pytest_cache/
 
-# Build output
-build/
+# Build output (scripts/build.sh writes to /build, only .gitkeep is tracked)
+/build/*
+!/build/.gitkeep
+/*/**/build/
 dist/

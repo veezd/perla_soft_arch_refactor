@@ -3,13 +3,13 @@
 # PERLA Software Architecture - Dependency and Environment Verification Script
 # ==============================================================================
 # Verifies system environment, Linux kernel CAN support, required development
-# tools, Go toolchain, Buf CLI, can-utils, and project build health.
+# tools, Go toolchain, Buf CLI, yq, uv, can-utils, monorepo content (can-db,
+# external repos, generated code) and project build health.
 # ==============================================================================
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 cd "$ROOT_DIR"
 
 # ------------------------------------------------------------------------------
@@ -20,29 +20,6 @@ SKIP_BUILD=false
 SKIP_BREAKING=false
 STRICT=false
 QUIET=false
-
-# ------------------------------------------------------------------------------
-# Terminal Formatting and Color Detection
-# ------------------------------------------------------------------------------
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
-    GREEN='\033[0;32m'
-    RED='\033[0;31m'
-    YELLOW='\033[1;33m'
-    BLUE='\033[0;34m'
-    CYAN='\033[0;36m'
-    BOLD='\033[1m'
-    DIM='\033[2m'
-    RESET='\033[0m'
-else
-    GREEN=''
-    RED=''
-    YELLOW=''
-    BLUE=''
-    CYAN=''
-    BOLD=''
-    DIM=''
-    RESET=''
-fi
 
 # ------------------------------------------------------------------------------
 # Usage Help
@@ -197,6 +174,19 @@ version_ge() {
     [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]
 }
 
+# ------------------------------------------------------------------------------
+# Config (falls back to defaults when yq or perla.yaml is unusable, reported below)
+# ------------------------------------------------------------------------------
+CONFIG_OK=false
+if has_yq && (load_config) >/dev/null 2>&1; then
+    load_config
+    CONFIG_OK=true
+else
+    CAN_IFACE="vcan0"
+    MAIN_DBC="CAN_DB.dbc"
+    EXTERNAL_COUNT=0
+fi
+
 # ==============================================================================
 # Header Banner
 # ==============================================================================
@@ -233,34 +223,36 @@ else
         "Ensure your Linux kernel has SocketCAN support enabled (CONFIG_CAN)."
 fi
 
-# Check virtual CAN (vcan) kernel module
-if lsmod 2>/dev/null | grep -qE '^vcan\b'; then
-    check_pass "Virtual CAN module (vcan)" "Module loaded in kernel"
-elif modinfo vcan >/dev/null 2>&1; then
-    check_pass "Virtual CAN module (vcan)" "Module available (load with 'sudo modprobe vcan')"
-else
-    check_warn "Virtual CAN module (vcan)" "Module 'vcan' not found in kernel tree" \
-        "Install kernel-modules-extra (or equivalent) to enable virtual CAN bus simulation."
+# Check virtual CAN (vcan) kernel module (only needed when can.interface is virtual)
+if [[ "$CAN_IFACE" == vcan* ]]; then
+    if lsmod 2>/dev/null | grep -qE '^vcan\b'; then
+        check_pass "Virtual CAN module (vcan)" "Module loaded in kernel"
+    elif modinfo vcan >/dev/null 2>&1; then
+        check_pass "Virtual CAN module (vcan)" "Module available (loaded by 'scripts/can.sh up')"
+    else
+        check_warn "Virtual CAN module (vcan)" "Module 'vcan' not found in kernel tree" \
+            "Install kernel-modules-extra (or equivalent) to enable virtual CAN bus simulation."
+    fi
 fi
 
-# Check virtual CAN interface (vcan0)
-if ip link show dev vcan0 >/dev/null 2>&1; then
-    VCAN_STATE="$(ip -brief link show dev vcan0 2>/dev/null | awk '{print $2}' || echo 'UNKNOWN')"
-    if [ "$VCAN_STATE" = "UP" ]; then
-        check_pass "CAN interface 'vcan0'" "State: UP"
+# Check the configured CAN interface (can.interface in perla.yaml)
+if ip link show dev "$CAN_IFACE" >/dev/null 2>&1; then
+    CAN_STATE="$(ip -brief link show dev "$CAN_IFACE" 2>/dev/null | awk '{print $2}' || echo 'UNKNOWN')"
+    if [ "$CAN_STATE" = "UP" ] || [ "$CAN_STATE" = "UNKNOWN" ]; then
+        check_pass "CAN interface '$CAN_IFACE'" "State: $CAN_STATE"
     else
-        check_warn "CAN interface 'vcan0'" "State: $VCAN_STATE (interface is DOWN)" \
-            "Bring interface UP with: sudo ip link set up dev vcan0"
+        check_warn "CAN interface '$CAN_IFACE'" "State: $CAN_STATE (interface is DOWN)" \
+            "Bring interface UP with: scripts/can.sh up"
     fi
 else
     # Check if any other can/vcan interface exists
     OTHER_CAN="$(ls -1 /sys/class/net 2>/dev/null | grep -E '^(can|vcan)' || true)"
     if [ -n "$OTHER_CAN" ]; then
-        check_warn "CAN interface 'vcan0'" "Not found, but other CAN interface(s) exist: $(echo "$OTHER_CAN" | tr '\n' ' ')" \
-            "services/can-bridge defaults to 'vcan0'. Configure vcan0 or use flag '-i <interface>'."
+        check_warn "CAN interface '$CAN_IFACE'" "Not found, but other CAN interface(s) exist: $(echo "$OTHER_CAN" | tr '\n' ' ')" \
+            "Set can.interface in perla.local.yaml or run: scripts/can.sh up"
     else
-        check_warn "CAN interface 'vcan0'" "Interface does not exist (needed for local can-bridge testing)" \
-            "To create and activate vcan0:\n         sudo modprobe vcan\n         sudo ip link add dev vcan0 type vcan\n         sudo ip link set up vcan0"
+        check_warn "CAN interface '$CAN_IFACE'" "Interface does not exist (needed for can-bridge)" \
+            "Create and raise it with: scripts/can.sh up"
     fi
 fi
 
@@ -321,6 +313,39 @@ else
     MISSING_PACKAGES+=("python3")
 fi
 
+# uv (Python tools)
+if command -v uv >/dev/null 2>&1; then
+    UV_VER="$(uv --version 2>&1 | awk '{print $2}')"
+    check_pass "uv" "version $UV_VER"
+else
+    check_fail "uv" "Command 'uv' not found" \
+        "Install uv (manages the Python tools): https://docs.astral.sh/uv/getting-started/installation/"
+fi
+
+# yq (mikefarah, reads perla.yaml)
+if has_yq; then
+    YQ_VER="$(yq --version 2>&1 | awk '{print $NF}')"
+    check_pass "yq (mikefarah)" "version $YQ_VER"
+elif command -v yq >/dev/null 2>&1; then
+    check_fail "yq (mikefarah)" "Found 'yq', but it is not mikefarah/yq v4" \
+        "Install mikefarah/yq v4 (Arch: go-yq, other: https://github.com/mikefarah/yq#install)."
+else
+    check_fail "yq (mikefarah)" "Command 'yq' not found" \
+        "Install mikefarah/yq v4 (Arch: go-yq, other: https://github.com/mikefarah/yq#install)."
+fi
+
+# perla.yaml
+if [ "$CONFIG_OK" = true ]; then
+    if [ -f "$LOCAL_CONFIG_FILE" ]; then
+        check_pass "perla.yaml" "Loaded with overrides from perla.local.yaml"
+    else
+        check_pass "perla.yaml" "Loaded"
+    fi
+elif has_yq; then
+    check_fail "perla.yaml" "Missing, unreadable or can_db.main_dbc not set" \
+        "Run 'yq . perla.yaml perla.local.yaml' to find the problem."
+fi
+
 # ip (iproute2)
 if command -v ip >/dev/null 2>&1; then
     check_pass "ip (iproute2)" "$(command -v ip)"
@@ -359,17 +384,62 @@ fi
 if command -v cantool >/dev/null 2>&1; then
     check_pass "cantool" "Installed in PATH ($(command -v cantool))"
 elif command -v go >/dev/null 2>&1; then
-    check_pass "cantool" "Available via 'go run go.einride.tech/can/cmd/cantool@v0.17.0'"
+    check_pass "cantool" "Available via 'go run $CANTOOL'"
 else
     check_warn "cantool" "DBC generator not available" \
-        "Required to regenerate Go DBC bindings when can-db/CAN_DB.dbc changes."
+        "Required to regenerate Go DBC bindings when can-db/$MAIN_DBC changes."
 fi
 
 # ==============================================================================
-# SECTION 4: Project Health & Build Verification
+# SECTION 4: Monorepo Content
 # ==============================================================================
 if [ "$DEPS_ONLY" = false ]; then
-    log_section "4. Project Verification & Code Health"
+    log_section "4. Monorepo Content"
+
+    # can-db clone and main DBC
+    if [ -d "$ROOT_DIR/can-db/.git" ]; then
+        check_pass "can-db" "Cloned ($(git -C "$ROOT_DIR/can-db" rev-parse --short HEAD 2>/dev/null || echo 'no commits'))"
+    else
+        check_fail "can-db" "Not cloned" "Run scripts/sync.sh"
+    fi
+    if [ -f "$ROOT_DIR/can-db/$MAIN_DBC" ]; then
+        check_pass "Main DBC" "can-db/$MAIN_DBC"
+    else
+        check_fail "Main DBC" "can-db/$MAIN_DBC not found" \
+            "Run scripts/sync.sh or fix can_db.main_dbc in perla.yaml."
+    fi
+
+    # External repos from perla.yaml
+    if [ "$CONFIG_OK" = true ] && [ "$EXTERNAL_COUNT" -gt 0 ]; then
+        for ((i = 0; i < EXTERNAL_COUNT; i++)); do
+            EXT_NAME="$(ext_field "$i" name)"
+            if EXT_DIR="$(ext_dir "$(ext_field "$i" kind)" "$EXT_NAME")" && [ -d "$EXT_DIR/.git" ]; then
+                check_pass "External '$EXT_NAME'" "${EXT_DIR#"$ROOT_DIR"/}"
+            else
+                check_fail "External '$EXT_NAME'" "Not cloned or invalid 'kind'" "Run scripts/sync.sh"
+            fi
+        done
+    fi
+
+    # Generated code
+    for GEN_DIR in services/grpc-gen tools/grpc-gen; do
+        if [ -n "$(ls -A "$ROOT_DIR/$GEN_DIR" 2>/dev/null)" ]; then
+            check_pass "Generated $GEN_DIR" "Present"
+        else
+            check_fail "Generated $GEN_DIR" "Missing or empty" "Run scripts/generate.sh"
+        fi
+    done
+    if ls "$ROOT_DIR"/services/can-bridge/internal/can-dbc-gen/*.dbc.go >/dev/null 2>&1; then
+        check_pass "Generated DBC bindings" "services/can-bridge/internal/can-dbc-gen"
+    else
+        check_fail "Generated DBC bindings" "No *.dbc.go in services/can-bridge/internal/can-dbc-gen" \
+            "Run scripts/generate.sh"
+    fi
+
+# ==============================================================================
+# SECTION 5: Project Health & Build Verification
+# ==============================================================================
+    log_section "5. Project Verification & Code Health"
 
     # Go Module Verification in services/
     if [ -f "$ROOT_DIR/services/go.mod" ] && command -v go >/dev/null 2>&1; then

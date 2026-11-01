@@ -3,13 +3,16 @@
 
 can_db:
   # Repo cloned into can-db/
-  repo: https://github.com/<org>/<can-db-repo>.git
-  ref: main
+  repo: https://github.com/Eko-Energia/CAN-DATABASE
+  ref: master
   # DBC file inside can-db/ that services and tools load by default
   main_dbc: CAN_DB.dbc
 
 can:
+  # vcan* is created as virtual CAN, anything else is a real adapter
   interface: vcan0
+  # Used only for real adapters (scripts/can.sh up)
+  bitrate: 500000
 
 # Extra repos cloned into tools/<name>_ext or services/<name>_ext
 external: []
