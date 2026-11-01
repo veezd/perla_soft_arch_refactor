@@ -6,7 +6,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QLocale, QTimer
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication, QGraphicsDropShadowEffect, QWidget
 
@@ -69,6 +69,7 @@ def load_fonts() -> str:
 def apply_theme(app: QApplication, theme: Theme) -> None:
     global _current
     _current = theme
+    QLocale.setDefault(QLocale.c())  # decimal point everywhere, matching what validation parses
     font = QFont(_font_family, 9)
     font.setStyleHint(QFont.StyleHint.Monospace)
     font.setPixelSize(12)
