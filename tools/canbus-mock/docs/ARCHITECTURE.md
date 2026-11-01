@@ -11,7 +11,7 @@ src/canbus_mock/
   app.py       entry point (`canbus-mock` script): builds core objects, wires the GUI
 ```
 
-`core` imports from `cantools`, `can` (python-can), `polars` and the standard library only. `gui` may import `core`; `core` never imports `gui` or `PySide6`. This boundary is what keeps the logic testable without a display, so guard it in review.
+`core` imports from `cantools`, `polars` and the standard library only. `gui` may import `core`; `core` never imports `gui` or `PySide6`. This boundary is what keeps the logic testable without a display, so guard it in review.
 
 ### core modules
 
@@ -24,7 +24,7 @@ src/canbus_mock/
 | `values.py` | Signal value sources: `Constant`, `Random` (quantised, enum-aware). Immutable. |
 | `generator.py` | `GeneratorConfig` and the three schedules: `PeriodicSchedule`, `SequentialSchedule`, `RandomSchedule`. |
 | `engine.py` | `SendEngine`: the send thread, the deadline loop, counters, `error` (an unexpected exception ends the run instead of killing the thread silently). Start/stop only. Depends only on the `Schedule`, `Sink` and `Clock` protocols. |
-| `bus.py` | `SocketCanSink` (python-can `socketcan`); interface discovery from `/sys/class/net`. |
+| `bus.py` | `SocketCanSink`: a raw `AF_CAN` socket plus one `struct.pack` per frame (`pack_frame`, ~2 µs vs ~9 µs through python-can); interface discovery from `/sys/class/net`. |
 | `busload.py` | Frame bit-length estimate (incl. worst-case stuffing) and load %. |
 | `profiles.py` | GENERATOR profile JSON (de)serialisation, validated entry by entry. The string API (`dumps_profile`/`loads_profile`) also stores the session's generator state in QSettings. |
 
@@ -34,14 +34,15 @@ src/canbus_mock/
 |---|---|
 | `mode_view.py` | `ModeView`: the contract MainWindow drives (`build_schedule`, `set_run_state`, `reset`, `on_records`, …) and the shared `section`/`hint`/`panel` helpers. |
 | `main_window.py` | Window, toolbar (run controls, interface, DBC), mode switcher, docks, status bar, session restore (`QSettings`). |
-| `replay_view.py` | File loading, Load report, filters, instance table, seek bar, speed/cycle controls. |
+| `replay_view.py` | File loading, Load report and Frames dialogs, time window, instance table, seek bar, speed/cycle controls. |
 | `generator_view.py` | Frame list and order, scheduling controls, per-frame period, profiles. |
 | `widgets/signal_editor.py` | Signal table model and delegate. Every edit goes through `make_constant`/`make_random`; a rejected cell blinks and the old value stays. |
 | `widgets/range_slider.py` | Two-handle slider for the replay time window. |
 | `widgets/frame_checklist.py` | Shared searchable checklist (All/None/Invert, counts, optional grouping by node). |
-| `bus_log.py` | Ring-buffer `QAbstractTableModel` and the log dock. |
+| `bus_log.py` | `BusLogStrip` (counters, history deque) and `BusLogWindow` (live table; formats rows only while open, filter proxy attached only while a filter is typed). |
+| `widgets/state_delegate.py` | Paints warn/error cells in reverse video. The `::item` QSS rules make Qt ignore the model's BackgroundRole, so every table showing states must use it. |
 | `theme.py` | Builds the whole QSS and `QPalette` from **one** phosphor colour. |
-| `crt.py` | Glow and scanline overlay. Transparent to input, cached pixmap, toggled in Settings. |
+| `crt.py` | Scanline + vignette overlay, flattened into one pixmap per size so each repaint is a single blit. Transparent to input, toggled in Settings. Also added to the dialogs and the bus log window. |
 | `snapshot.py` | Offscreen render of the window to a PNG for visual checks. |
 | `settings_dialog.py` | Phosphor colour presets/picker, CRT toggle, nominal bitrate. |
 | `resources/fonts/` | Bundled IBM Plex Mono (+ OFL licence). |
@@ -69,8 +70,18 @@ Schedule ──next()──▶ SendEngine (thread) ──send()──▶ Sink (S
 - Structural changes (selection, order, mode, interface) are rejected by the GUI while running; see SPEC *Live edits*.
 - `MainWindow._halt()` only consumes the remaining records. It must not run the end-of-run checks in `_drain()`, which call `_halt()` again; doing so caused infinite recursion once.
 
+### GUI cost is timing cost
+The GUI and the send thread share one GIL. Python code running on the GUI thread (model `data()`, label updates, `paintEvent`) delays the send thread's wake-ups. Measured 2026-11-01 (10× replay of the sample recording):
+- The live-following instance table plus a 30 Hz refresh kept the GUI 97 % busy, with 100 ms stalls.
+- With table following removed, a 10 Hz refresh (`DRAIN_MS`), the bus log drawn only while open and a flattened CRT layer, the GUI is 17 % busy with 13 ms stalls (41 % with the log window open).
+
+Rules: add nothing that runs per frame on the GUI thread, keep refreshes at ≤10 Hz, and measure any new live widget against this baseline.
+
+### Generator bursts
+With all frames starting at t=0, ~80 frames sharing the 100 ms cycle fell due at once, and 75 % of sends were "late" just from queueing behind each other. This happened even with no GUI. PERIODIC therefore spreads phases by default (`GeneratorConfig.phase`), and `_RenderingSchedule` reuses the encoded frame while a plan's sources are all Constant (cache keyed on plan identity, so live edits invalidate it). After both changes: 43 late in 6 600 sends, p50 lateness 0.001 ms.
+
 ### Timing reality
-Measured on a desktop kernel with vcan (20 s of the sample recording): the inter-frame error is p50 ≈ 0.07 ms and p99 ≈ 0.6–0.8 ms, the same with and without the GUI. A shorter GIL switch interval and a longer spin window both made p99 worse. Meeting p99 < 0.5 ms would need real-time scheduling (`chrt`) or the kernel's broadcast manager.
+Measured on a desktop kernel with vcan (20 s of the sample recording at 1×, visible window): inter-frame error p50 ≈ 0.05–0.06 ms, p99 ≈ 0.8–1.6 ms (noisy). The remaining tail is GIL contention plus OS scheduling. A shorter GIL switch interval and a longer spin window did not help. Removing it would need the sender in a separate process, real-time scheduling (`chrt`) or the kernel's broadcast manager.
 
 ## Data shapes worth knowing
 - In a recording, instance timestamps are kept as integer nanoseconds since the epoch, plus the file's UTC offset for display. The CSV carries 7 fractional digits (100 ns), so float seconds would lose ordering ties.

@@ -15,7 +15,7 @@ def test_roundtrip(tmp_path, test_dbc):
         .with_period(0.05)
     )
     plans = {"Motor": motor, "NoCycle": default_plan(test_dbc.frame("NoCycle"))}
-    config = GeneratorConfig(mode="sequential", order=("Motor", "NoCycle"), gap_s=0.02, repeat=False, count=7)
+    config = GeneratorConfig(mode="sequential", order=("Motor", "NoCycle"), gap_s=0.02, repeat=False, count=7, phase="aligned")
     path = tmp_path / "p.json"
     save_profile(path, config, plans)
     assert json.loads(path.read_text())["version"] == PROFILE_VERSION
@@ -59,3 +59,10 @@ def test_unreadable_or_wrong_version_raises(tmp_path, test_dbc, text):
     path.write_text(text)
     with pytest.raises(ValueError):
         load_profile(path, test_dbc)
+
+
+def test_profile_without_phase_defaults_to_spread(tmp_path, test_dbc):
+    path = tmp_path / "p.json"
+    path.write_text(json.dumps({"version": 1, "order": ["Motor"]}))
+    config, _, errors = load_profile(path, test_dbc)
+    assert config.phase == "spread" and errors == []

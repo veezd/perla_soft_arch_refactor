@@ -22,10 +22,10 @@ REPLAY ⇄ GENERATOR switching is allowed only while stopped. Each mode keeps it
 ### Run state
 `STOPPED → RUNNING ⇄ PAUSED → STOPPED`. Pause exists in REPLAY. GENERATOR has Start/Stop.
 
-### Bus log (shared bottom panel)
-- A candump-style list of recently transmitted frames, newest last: time, ID (hex, extended marked), frame name, DLC, data hex, decoded signals.
-- It is capped (ring buffer) and virtualised, so it stays fast at high rates. It has Pause (freezes the view; sending continues), Clear and a text filter.
-- Live counters: frames/s, total sent, **late sends** (sent more than 1 ms after their deadline), send errors.
+### Bus log (shared)
+- **Strip:** a thin strip above the status bar, in both modes. It shows live counters (frames/s, total sent, **late sends** (sent more than 1 ms after their deadline), send errors), the last frame sent, and an OPEN LOG button.
+- **Window:** OPEN LOG shows a separate, non-modal, live window: a candump-style list of recently transmitted frames, newest last (time, ID (hex, extended marked), frame name, DLC, data hex, decoded signals, flag). It has FREEZE (stops updating the view; sending continues), CLEAR and a text filter. Its size, position and open/closed state persist.
+- **History:** the last 5 000 frames are always kept. Rows are only formatted and drawn while the window is open, so a closed log costs nothing.
 
 ### Bus load
 - Estimated load = Σ(frame bit length incl. worst-case bit stuffing × frames/s) / nominal bitrate. The nominal bitrate is a setting, default 500 kbit/s.
@@ -63,7 +63,7 @@ REPLAY ⇄ GENERATOR switching is allowed only while stopped. Each mode keeps it
 - **Play / Pause / Stop.** Pause keeps the position. Stop returns to the first instance of the filtered set.
 - **Position view:**
   - A progress/seek bar labelled `instance N / total` plus the recording timestamp. It can be dragged while paused or stopped.
-  - The instance table (time, ID, frame, decoded signals, data hex) auto-scrolls to and highlights the current instance while FOLLOW is on. Double-clicking a row seeks to it while paused or stopped.
+  - While RUNNING, only the readout, the timestamp line and the seek bar update (10×/s). The instance table (time, ID, frame, decoded signals, data hex) stays still, because following it live delayed frames. On PAUSE, STOP or finish it jumps to and highlights the current instance. Double-clicking a row seeks to it while paused or stopped.
   - Speed, Cycle and loop gap sit beside the seek bar.
 - **Cycle** toggle:
   - Off: playback ends after the last instance (state → STOPPED, position at end).
@@ -72,7 +72,7 @@ REPLAY ⇄ GENERATOR switching is allowed only while stopped. Each mode keeps it
 
 ### Filters (editable only while stopped)
 - **Time window:** From/To fields `HH:MM:SS.mmm` in the recording's own local time (the offset stored in the file), prefilled with the file's first/last timestamps and kept in sync with a two-handle range slider. A date is shown when the recording spans more than one day.
-- **Frames:** the frame checklist (see *Frame checklist*) listing the frames present in the file, with instance counts.
+- **Frames:** the panel shows one summary line ("All 22 frames" / "3 of 22 selected"; warning state when none are selected) and a SELECT… button. That opens a dialog styled like the Load report, with the frame checklist (search, ALL / NONE / INVERT, ID, instance counts). OK applies, CANCEL discards.
 - The progress total reflects the filtered set immediately.
 
 ## GENERATOR mode
@@ -82,6 +82,7 @@ The frame checklist lists every DBC frame grouped by sending node. Selected fram
 
 ### Scheduling modes (one active at a time)
 - **PERIODIC:** every selected frame is sent on its own period. Periods are editable only in this mode.
+  - **Phase SPREAD (default):** frames sharing a period start evenly spaced across it (e.g. 80 frames at 100 ms → one every 1.25 ms), like independent ECUs. **ALIGNED:** every frame starts at t=0, so frames sharing a period go out as one back-to-back burst; this is a stress test, and most of a burst will count as late.
   - The default period is the DBC `GenMsgCycleTime`. Frames without one default to 1000 ms and are marked "no DBC cycle".
   - A period shorter than the DBC cycle time is allowed but marked with a warning ("faster than defined on bus").
 - **SEQUENTIAL:** the selected frames are sent in list order, one every **global gap** (ms). **Repeat** on: restart the list. Off: stop after one pass.
