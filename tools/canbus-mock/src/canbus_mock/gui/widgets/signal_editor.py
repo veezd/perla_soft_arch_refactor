@@ -85,9 +85,8 @@ class SignalEditorModel(QAbstractTableModel):
         src = self.source(index.row())
         col = index.column()
         if col == SOURCE or (col == VALUE and isinstance(src, Constant)) or (col in (MIN, MAX) and isinstance(src, Random)):
-            if not (col in (MIN, MAX) and self.spec(index.row()).choices and False):
-                base |= Qt.ItemFlag.ItemIsEditable
-        if col in (VALUE, MIN, MAX) and not base & Qt.ItemFlag.ItemIsEditable:
+            base |= Qt.ItemFlag.ItemIsEditable
+        elif col in (VALUE, MIN, MAX):
             base &= ~Qt.ItemFlag.ItemIsEnabled
         return base
 
