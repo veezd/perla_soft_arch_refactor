@@ -20,8 +20,8 @@ rm -rf "$ROOT_DIR/services/grpc-gen"
 mkdir -p "$ROOT_DIR/services/grpc-gen"
 
 # Czyszczenie pythona
-rm -rf "$ROOT_DIR/tools/gen"
-mkdir -p "$ROOT_DIR/tools/gen"
+rm -rf "$ROOT_DIR/tools/grpc-gen"
+mkdir -p "$ROOT_DIR/tools/grpc-gen"
 
 # Generuje kod do komunikacji po gRPC
 buf generate --template "$ROOT_DIR/buf.gen.yaml"
