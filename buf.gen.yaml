@@ -16,7 +16,10 @@ plugins:
     opt: paths=source_relative
 
   - remote: buf.build/protocolbuffers/python
-    out: tools/gen
+    out: tools/grpc-gen
+
+  - remote: buf.build/grpc/python
+    out: tools/grpc-gen
 
 inputs:
   - directory: proto/perla
