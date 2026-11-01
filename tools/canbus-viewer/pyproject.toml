@@ -1,0 +1,26 @@
+[project]
+name = "canbus-viewer"
+version = "0.1.0"
+description = "Live viewer for CAN frames published by can-bridge over gRPC"
+requires-python = ">=3.12"
+dependencies = [
+    "PySide6>=6.8",
+    "grpcio>=1.70",
+    "protobuf>=6.30",
+]
+
+[project.scripts]
+canbus-viewer = "canbus_viewer.app:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "grpcio-tools>=1.70"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/canbus_viewer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

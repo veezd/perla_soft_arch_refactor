@@ -2,9 +2,26 @@ syntax = "proto3";
 
 package can.v1;
 
-message CanFrame {
-  uint32 can_id = 1;
-  bytes data = 2;
-  bool is_fd = 3;
-  uint32 flags = 4;
+import "google/protobuf/timestamp.proto";
+
+service CanBridge {
+  rpc SubscribeTo(Subscribe) returns (stream DecodedFrame) {}
+}
+
+message Subscribe {
+  repeated uint32 frame_ids = 1;
+}
+
+message Signal {
+  string name = 1;
+  double value = 2;
+  string unit = 3;
+}
+
+message DecodedFrame {
+  uint32 frame_id = 1;
+  bytes raw_data = 2;
+  string name = 3;
+  repeated Signal signals = 4;
+  google.protobuf.Timestamp timestamp = 5;
 }
