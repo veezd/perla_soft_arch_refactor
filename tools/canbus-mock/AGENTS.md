@@ -18,6 +18,9 @@ A PySide6 desktop tool that transmits raw CAN frames on a SocketCAN interface. I
 - The engine thread is the only sender. It hands records to the GUI through a deque drained by a QTimer. The GUI hands config to it by swapping immutable objects.
 - The UI is monochrome: every colour derives from the single phosphor colour in `gui/theme.py`, and warnings and errors use markers plus reverse video.
 
+## Testing on a bus without root
+`unshare -rn sh -c 'ip link add vcan0 type vcan && ip link set up vcan0 && (candump -L vcan0 > cap.log &) && <command>'` creates a private vcan0 in a user network namespace. No sudo is needed, and the app's real SocketCAN path is exercised. Run the app or a driver script as `<command>` (offscreen: `QT_QPA_PLATFORM=offscreen`).
+
 ## Test data
 - Sample recording: `~/Pobrane/silniki-wariujo.csv` (on the original developer's machine). Its rows are out of time order, and some `Pedals_JTSN_WORKS` instances lack signals. That is exactly what the carry-forward rule in SPEC handles.
 - Keep fixture recordings small and inside `tests/fixtures/`.

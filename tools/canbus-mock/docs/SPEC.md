@@ -14,7 +14,7 @@ canbus-mock is a developer tool for the EV software stack. It transmits raw CAN 
 ### Interface
 - A dropdown lists the `can*` and `vcan*` interfaces found in `/sys/class/net`, with a refresh button, free-text entry and an up/down status indicator.
 - The app never runs privileged commands. `scripts/setup-vcan.sh` (run with sudo) creates and raises `vcan0`; the UI hints at it when no interface is found.
-- The interface can only be changed while stopped. A send error (interface down, TX buffer full) is counted and shown in the bus log, and the app keeps running.
+- The interface can only be changed while stopped. A send error (interface down, TX buffer full) is counted and shown in the bus log, and the app keeps running. An unexpected error inside the send thread ends the run and is shown as `ERR sending stopped: …`.
 
 ### Mode switching
 REPLAY ⇄ GENERATOR switching is allowed only while stopped. Each mode keeps its own state across switches.
@@ -63,7 +63,8 @@ REPLAY ⇄ GENERATOR switching is allowed only while stopped. Each mode keeps it
 - **Play / Pause / Stop.** Pause keeps the position. Stop returns to the first instance of the filtered set.
 - **Position view:**
   - A progress/seek bar labelled `instance N / total` plus the recording timestamp. It can be dragged while paused or stopped.
-  - The instance table (time, ID, frame, decoded signals, data hex) auto-scrolls to and highlights the current instance.
+  - The instance table (time, ID, frame, decoded signals, data hex) auto-scrolls to and highlights the current instance while FOLLOW is on. Double-clicking a row seeks to it while paused or stopped.
+  - Speed, Cycle and loop gap sit beside the seek bar.
 - **Cycle** toggle:
   - Off: playback ends after the last instance (state → STOPPED, position at end).
   - On: after the last instance, wait the **loop gap** (default 0 ms, configurable) and continue from the first instance.
@@ -77,10 +78,10 @@ REPLAY ⇄ GENERATOR switching is allowed only while stopped. Each mode keeps it
 ## GENERATOR mode
 
 ### Frame selection
-The frame checklist lists every DBC frame grouped by sending node. Selected frames form an ordered list, which can be reordered by drag in SEQUENTIAL.
+The frame checklist lists every DBC frame grouped by sending node. Selected frames form an ordered list (in the order they were ticked). In SEQUENTIAL it can be reordered with UP/DOWN or Ctrl+↑/↓. A SENT column counts the frames sent in the current run.
 
 ### Scheduling modes (one active at a time)
-- **PERIODIC:** every selected frame is sent on its own period.
+- **PERIODIC:** every selected frame is sent on its own period. Periods are editable only in this mode.
   - The default period is the DBC `GenMsgCycleTime`. Frames without one default to 1000 ms and are marked "no DBC cycle".
   - A period shorter than the DBC cycle time is allowed but marked with a warning ("faster than defined on bus").
 - **SEQUENTIAL:** the selected frames are sent in list order, one every **global gap** (ms). **Repeat** on: restart the list. Off: stop after one pass.
