@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QLocale, QTimer
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPalette
 from PySide6.QtWidgets import QApplication, QGraphicsDropShadowEffect, QWidget
 
 BACKGROUND = "#0a0a0a"
@@ -145,6 +145,20 @@ def _icon(name: str, svg: str, color: QColor) -> str:
     return path.as_posix()
 
 
+_ICONS = {
+    # Plex Mono has no cog glyph, so the settings icon is drawn here in the phosphor colour.
+    "cog": (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><g fill="COLOR">'
+        + "".join(f'<rect x="6.75" y="0.5" width="2.5" height="4" transform="rotate({a} 8 8)"/>' for a in range(0, 360, 45))
+        + '<circle cx="8" cy="8" r="5"/></g><circle cx="8" cy="8" r="2.1" fill="' + BACKGROUND + '"/></svg>'
+    ),
+}
+
+
+def icon(name: str, theme: Theme | None = None) -> QIcon:
+    return QIcon(_icon(name, _ICONS[name], shade(theme or _current, TEXT)))
+
+
 def build_qss(theme: Theme) -> str:
     c = {k: shade(theme, v).name() for k, v in {
         "text": TEXT, "dim": DIM, "disabled": DISABLED, "border": BORDER, "warn": WARN_BG,
@@ -168,9 +182,11 @@ QFrame[role="panel"] {{ background: {c['panel']}; border-right: 1px solid {c['bo
 QFrame[role="panel"] QLabel, QFrame[role="panel"] QCheckBox, QFrame[role="panel"] QRadioButton {{ background: transparent; }}
 QFrame[role="rule"] {{ background: {c['border']}; max-height: 1px; min-height: 1px; border: none; }}
 
-QToolBar {{ background: {c['panel']}; border: none; border-bottom: 1px solid {c['border']}; padding: 6px 8px; spacing: 6px; }}
-QToolBar QLabel {{ color: {c['dim']}; padding: 0 2px 0 6px; }}
-QToolBar::separator {{ background: {c['border']}; width: 1px; margin: 4px 8px; }}
+QToolBar {{ background: {c['panel']}; border: none; border-bottom: 1px solid {c['border']}; padding: 4px 6px; spacing: 3px; }}
+QToolBar QLabel {{ color: {c['dim']}; padding: 0 1px 0 4px; }}
+QToolBar::separator {{ background: {c['border']}; width: 1px; margin: 4px 5px; }}
+QToolBar QToolButton {{ padding: 3px 7px; }}
+QToolBar QToolButton[role="segment"] {{ padding: 3px 9px; }}
 
 QPushButton, QToolButton {{ background: transparent; color: {c['text']}; border: 1px solid {c['border']}; padding: 4px 10px; min-height: 18px; }}
 QPushButton:hover, QToolButton:hover {{ background: {c['hover']}; border-color: {c['dim']}; }}
@@ -237,6 +253,8 @@ QMenu::item {{ padding: 4px 20px; }}
 QMenu::separator {{ height: 1px; background: {c['border']}; margin: 4px 0; }}
 QToolTip {{ background: {c['bg']}; color: {c['text']}; border: 1px solid {c['text']}; padding: 4px 6px; }}
 QDialog {{ background: {c['bg']}; }}
+QFrame[role="strip"] {{ background: {c['panel']}; border-top: 1px solid {c['border']}; }}
+QFrame[role="strip"] QLabel {{ background: transparent; }}
 
 *[state="warn"] {{ background: {c['warn']}; color: {c['bg']}; border-color: {c['warn']}; }}
 *[state="error"] {{ background: {c['text']}; color: {c['bg']}; border-color: {c['text']}; }}

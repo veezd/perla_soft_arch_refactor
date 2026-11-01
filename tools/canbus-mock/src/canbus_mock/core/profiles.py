@@ -13,6 +13,7 @@ from canbus_mock.core.values import Constant, make_constant, make_random
 
 PROFILE_VERSION = 1
 MODES = ("periodic", "sequential", "random")
+PHASES = ("spread", "aligned")
 
 
 def dumps_profile(config: GeneratorConfig, plans: Mapping[str, FramePlan]) -> str:
@@ -33,6 +34,7 @@ def dumps_profile(config: GeneratorConfig, plans: Mapping[str, FramePlan]) -> st
             "gap_ms": round(config.gap_s * 1000, 6),
             "repeat": config.repeat,
             "count": config.count,
+            "phase": config.phase,
             "frames": frames,
         },
         indent=2,
@@ -72,6 +74,10 @@ def loads_profile(text: str, dbc: Dbc) -> tuple[GeneratorConfig, dict[str, Frame
     if mode not in MODES:
         errors.append(f"mode {mode!r}: unknown, using periodic")
         mode = "periodic"
+    phase = data.get("phase", "spread")
+    if phase not in PHASES:
+        errors.append(f"phase {phase!r}: unknown, using spread")
+        phase = "spread"
     defaults = GeneratorConfig()
     config = GeneratorConfig(
         mode=mode,
@@ -79,6 +85,7 @@ def loads_profile(text: str, dbc: Dbc) -> tuple[GeneratorConfig, dict[str, Frame
         gap_s=_positive(data.get("gap_ms"), defaults.gap_s * 1000, "gap_ms", errors) / 1000,
         repeat=bool(data.get("repeat", defaults.repeat)),
         count=int(_positive(data.get("count"), defaults.count, "count", errors)),
+        phase=phase,
     )
     return config, plans, errors
 

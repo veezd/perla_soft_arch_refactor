@@ -31,15 +31,17 @@ from canbus_mock.core.busload import frame_bits, load_percent
 from canbus_mock.core.dbc import Dbc, ValidationError
 from canbus_mock.core.engine import TxRecord
 from canbus_mock.core.frames import Schedule
-from canbus_mock.core.generator import GeneratorConfig, LivePlans, Mode, default_plan, make_schedule
+from canbus_mock.core.generator import GeneratorConfig, LivePlans, Mode, Phase, default_plan, make_schedule
 from canbus_mock.core.profiles import dumps_profile, load_profile, loads_profile, save_profile
 from canbus_mock.gui.bus_log import format_id
 from canbus_mock.gui.mode_view import ModeView, RunState, hint, panel, section
 from canbus_mock.gui.theme import state_colors
 from canbus_mock.gui.widgets.frame_checklist import ChecklistItem, FrameChecklist
 from canbus_mock.gui.widgets.signal_editor import SignalEditorDelegate, SignalEditorModel
+from canbus_mock.gui.widgets.state_delegate import StateDelegate
 
 MODES: tuple[Mode, ...] = ("periodic", "sequential", "random")
+PHASES: tuple[Phase, ...] = ("spread", "aligned")
 MODE_HINTS = {
     "periodic": "Every selected frame is sent on its own period.",
     "sequential": "Frames are sent in list order, one every gap.",
@@ -173,6 +175,28 @@ class GeneratorView(ModeView):
         self.mode_hint = hint()
         lay.addWidget(self.mode_hint)
 
+        phrow = QHBoxLayout()
+        phrow.setSpacing(0)
+        self.phase_label = QLabel("Phase")
+        self.phase_label.setFixedWidth(56)
+        phrow.addWidget(self.phase_label)
+        self.phase_group = QButtonGroup(self)
+        self.phase_buttons = []
+        tips = {
+            "spread": "Frames sharing a period start evenly spaced across it, like independent ECUs",
+            "aligned": "Every frame starts at t=0, so frames sharing a period go out as one burst (stress test)",
+        }
+        for i, phase in enumerate(PHASES):
+            b = QToolButton(text=phase.upper(), checkable=True)
+            b.setProperty("role", "segment")
+            b.setToolTip(tips[phase])
+            b.setSizePolicy(b.sizePolicy().horizontalPolicy().Expanding, b.sizePolicy().verticalPolicy())
+            self.phase_group.addButton(b, i)
+            phrow.addWidget(b, 1)
+            self.phase_buttons.append(b)
+        self.phase_buttons[0].setChecked(True)
+        lay.addLayout(phrow)
+
         grow = QHBoxLayout()
         grow.setSpacing(8)
         grow.addWidget(QLabel("Gap"))
@@ -268,6 +292,7 @@ class GeneratorView(ModeView):
     def _table(model: QAbstractTableModel, widths: tuple[int, ...]) -> QTableView:
         t = QTableView()
         t.setModel(model)
+        t.setItemDelegate(StateDelegate(t))
         t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         t.setShowGrid(False)
         t.setWordWrap(False)
@@ -354,12 +379,15 @@ class GeneratorView(ModeView):
             gap_s=self.gap_spin.value() / 1000,
             repeat=self.repeat_check.isChecked(),
             count=self.count_spin.value(),
+            phase=PHASES[self.phase_group.checkedId()],
         )
 
     def _sync_mode_controls(self) -> None:
         mode = self._mode()
         stopped = self._run_state == "stopped"
         self.mode_hint.setText(MODE_HINTS[mode])
+        for b in (*self.phase_buttons, self.phase_label):
+            b.setEnabled(stopped and mode == "periodic")
         self.gap_spin.setEnabled(stopped and mode != "periodic")
         self.repeat_check.setEnabled(stopped and mode != "periodic")
         counted = mode == "random" and not self.repeat_check.isChecked()
@@ -460,6 +488,7 @@ class GeneratorView(ModeView):
         for name, plan in plans.items():
             self.plans.set(name, plan)
         self.mode_buttons[MODES.index(config.mode)].setChecked(True)
+        self.phase_buttons[PHASES.index(config.phase)].setChecked(True)
         self.gap_spin.setValue(config.gap_s * 1000)
         self.repeat_check.setChecked(config.repeat)
         self.count_spin.setValue(config.count)

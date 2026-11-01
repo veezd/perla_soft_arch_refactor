@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, Signal
-from PySide6.QtWidgets import QComboBox, QLineEdit, QStyledItemDelegate, QWidget
+from PySide6.QtWidgets import QComboBox, QLineEdit, QWidget
 
 from canbus_mock.core.dbc import SignalSpec, ValidationError
 from canbus_mock.core.generator import LivePlans
 from canbus_mock.core.values import Constant, Random, make_constant, make_random
 from canbus_mock.gui.theme import state_colors
+from canbus_mock.gui.widgets.state_delegate import StateDelegate
 
 SIGNAL, UNIT, SOURCE, VALUE, MIN, MAX, ALLOWED = range(7)
 COLUMNS = ("SIGNAL", "UNIT", "SOURCE", "VALUE", "MIN", "MAX", "ALLOWED")
@@ -177,7 +178,7 @@ class SignalEditorModel(QAbstractTableModel):
         self.dataChanged.emit(idx, idx)
 
 
-class SignalEditorDelegate(QStyledItemDelegate):
+class SignalEditorDelegate(StateDelegate):
     """Combo editors for SOURCE, enum values and 1-bit signals; a line edit elsewhere."""
 
     def createEditor(self, parent: QWidget, option, index):

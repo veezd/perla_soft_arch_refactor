@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QRunnable, QSettings, Qt, QThreadPool, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -35,12 +35,14 @@ from canbus_mock.core.engine import TxRecord
 from canbus_mock.core.recording import LoadReport, Recording, RecordingError, load_recording
 from canbus_mock.core.replay import ReplayFilter, ReplaySchedule
 from canbus_mock.gui.bus_log import format_data, format_id, format_values
+from canbus_mock.gui.crt import CrtOverlay
 from canbus_mock.gui.mode_view import ModeView, RunState, hint, panel, section
-from canbus_mock.gui.theme import blink, glow, set_state
+from canbus_mock.gui.theme import blink, current_theme, glow, set_state
 from canbus_mock.gui.widgets.frame_checklist import ChecklistItem, FrameChecklist
 from canbus_mock.gui.widgets.range_slider import RangeSlider
 
 SPEEDS = (0.25, 0.5, 1.0, 2.0, 5.0, 10.0)
+READOUT_MS = 100  # position readout refresh while running; the table only moves when not running
 MS = 1_000_000
 _CLOCK_RE = re.compile(r"^\s*(?:(\d{4}-\d{2}-\d{2})[ T])?(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?\s*$")
 
@@ -163,6 +165,39 @@ class ReportDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        CrtOverlay(self).set_enabled(current_theme().crt)
+
+
+class FramesDialog(QDialog):
+    """Pick which recorded frames REPLAY sends. OK applies, CANCEL discards."""
+
+    def __init__(self, items: list[ChecklistItem], checked: list[str], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Frames")
+        self.resize(560, 640)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 8, 16, 16)
+        layout.setSpacing(6)
+        layout.addWidget(section("Frames"))
+        layout.addWidget(hint("Only ticked frames are replayed. # is the number of instances in the recording."))
+        self.checklist = FrameChecklist()
+        self.checklist.set_items(items, checked=checked)
+        self.checklist.changed.connect(self._update_count)
+        layout.addWidget(self.checklist, 1)
+        self.count = hint()
+        layout.addWidget(self.count)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self._update_count()
+        CrtOverlay(self).set_enabled(current_theme().crt)
+
+    def _update_count(self) -> None:
+        self.count.setText(f"{len(self.checklist.checked())} of {len(self.checklist.names())} frames selected")
+
+    def checked(self) -> list[str]:
+        return self.checklist.checked()
 
 
 class ReplayView(ModeView):
@@ -179,6 +214,10 @@ class ReplayView(ModeView):
         self._run_state: RunState = "stopped"
         self._bits_per_s: float | None = None
         self._window = (0, 0)  # filter bounds, UTC ns
+        self._frame_items: list[ChecklistItem] = []
+        self._frames_checked: list[str] = []
+        self._latest_index: int | None = None
+        self._readout_timer = QTimer(self, interval=READOUT_MS, timeout=self._refresh_readout)
         self._signals = _LoadSignals(self)
         self._signals.done.connect(self._on_loaded)
 
@@ -233,9 +272,15 @@ class ReplayView(ModeView):
         lay.addWidget(self.window_hint)
 
         lay.addWidget(section("Frames"))
-        self.checklist = FrameChecklist()
-        self.checklist.changed.connect(self._rebuild)
-        lay.addWidget(self.checklist, 1)
+        frow = QHBoxLayout()
+        self.frames_summary = QLabel("—")
+        self.frames_btn = QPushButton("SELECT…")
+        self.frames_btn.setToolTip("Choose which frames are replayed")
+        self.frames_btn.clicked.connect(self._select_frames)
+        frow.addWidget(self.frames_summary, 1)
+        frow.addWidget(self.frames_btn)
+        lay.addLayout(frow)
+        lay.addStretch(1)
 
         return frame
 
@@ -256,11 +301,7 @@ class ReplayView(ModeView):
         self.seek = QSlider(Qt.Orientation.Horizontal)
         self.seek.setToolTip("Drag to seek while paused or stopped")
         self.seek.valueChanged.connect(self._on_seek)
-        self.follow = QCheckBox("Follow")
-        self.follow.setChecked(True)
-        self.follow.setToolTip("Keep the current instance in view")
         srow.addWidget(self.seek, 1)
-        srow.addWidget(self.follow)
         lay.addLayout(srow)
         lay.addLayout(self._build_playback())
         lay.addSpacing(4)
@@ -368,14 +409,12 @@ class ReplayView(ModeView):
         else:
             self.report_btn.hide()
 
-        self.checklist.blockSignals(True)
-        items = [
+        self._frame_items = [
             ChecklistItem(name, format_id(i.frame.arbitration_id, i.frame.is_extended), count)
             for name, count in sorted(rec.frame_counts.items())
             for i in [next(x for x in rec.instances if x.frame.name == name)]
         ]
-        self.checklist.set_items(items, checked=[i.name for i in items])
-        self.checklist.blockSignals(False)
+        self._frames_checked = [i.name for i in self._frame_items]
         self.range_slider.set_bounds(0, span_ns // MS + 1)
         self._window = (rec.start_ns, rec.end_ns)
         multi_day = local_dt(rec.start_ns, rec.utc_offset).date() != local_dt(rec.end_ns, rec.utc_offset).date()
@@ -392,6 +431,24 @@ class ReplayView(ModeView):
         level = "warn" if errors else "info"
         self.status.emit(level, f"loaded {rec.path.name}: {len(rec.instances):,} instances"
                          + (f", {report.skipped_instances:,} skipped (see REPORT)" if errors else ""))
+
+    def _select_frames(self) -> None:
+        if not self._frame_items:
+            return
+        dialog = FramesDialog(self._frame_items, self._frames_checked, self)
+        if dialog.exec():
+            self._frames_checked = dialog.checked()
+            self._rebuild()
+
+    def _update_frames_summary(self) -> None:
+        total, n = len(self._frame_items), len(self._frames_checked)
+        if not total:
+            self.frames_summary.setText("—")
+        elif n == total:
+            self.frames_summary.setText(f"All {total} frames")
+        else:
+            self.frames_summary.setText(f"{n} of {total} selected")
+        set_state(self.frames_summary, "warn" if total and n == 0 else "")
 
     def _show_report(self) -> None:
         if self.report:
@@ -451,7 +508,7 @@ class ReplayView(ModeView):
 
     def _filter(self) -> ReplayFilter:
         rec = self.recording
-        checked = self.checklist.checked()
+        checked = self._frames_checked
         frames = None if len(checked) == len(rec.frame_counts) else frozenset(checked)
         lo, hi = self._window
         return ReplayFilter(
@@ -484,11 +541,12 @@ class ReplayView(ModeView):
         self.seek.setValue(min(position, max(total - 1, 0)))
         self.seek.blockSignals(False)
         self._show_position(min(position, total - 1) if total else None)
+        self._update_frames_summary()
         self.load_changed.emit()
 
     # ---------------------------------------------------------------- position
 
-    def _show_position(self, index: int | None) -> None:
+    def _show_position(self, index: int | None, move_table: bool = True) -> None:
         s = self.schedule
         if s is None or s.total == 0:
             self.readout.setText("No instances in filter" if self.recording else "No recording")
@@ -502,7 +560,7 @@ class ReplayView(ModeView):
             f"{fmt_clock(inst.t_ns, self.recording.utc_offset, self._multi_day(), 6)}   {inst.frame.name}"
         )
         self.loop_label.setText(f"Loop {s.loop:,}")
-        if self.follow.isChecked() or self._run_state != "running":
+        if move_table:
             self.table.selectRow(index)
             self.table.scrollTo(self.model.index(index, 0), QAbstractItemView.ScrollHint.PositionAtCenter)
 
@@ -518,13 +576,17 @@ class ReplayView(ModeView):
             self._on_seek(row)
 
     def on_records(self, records: list[TxRecord]) -> None:
-        index = records[-1].index
+        if records[-1].index is not None:
+            self._latest_index = records[-1].index  # shown by _refresh_readout, at most every READOUT_MS
+
+    def _refresh_readout(self, move_table: bool = False) -> None:
+        index, self._latest_index = self._latest_index, None
         if index is None or self.schedule is None:
             return
         self.seek.blockSignals(True)
         self.seek.setValue(index)
         self.seek.blockSignals(False)
-        self._show_position(index)
+        self._show_position(index, move_table)
 
     def on_finished(self) -> None:
         if self.schedule and self.schedule.total:
@@ -551,6 +613,12 @@ class ReplayView(ModeView):
 
     def set_run_state(self, state: RunState) -> None:
         self._run_state = state
+        if state == "running":
+            self._readout_timer.start()
+        else:
+            self._readout_timer.stop()
+            self._latest_index = self._latest_index if self._latest_index is not None else self.seek.value()
+            self._refresh_readout(move_table=True)
         self._sync_enabled()
 
     def _sync_enabled(self) -> None:
@@ -559,7 +627,7 @@ class ReplayView(ModeView):
         self.open_btn.setEnabled(stopped)
         for w in (self.from_edit, self.to_edit, self.range_slider, self.speed_combo, self.cycle_check, self.gap_spin):
             w.setEnabled(stopped and loaded)
-        self.checklist.set_locked(not stopped)
+        self.frames_btn.setEnabled(stopped and loaded)
         self.seek.setEnabled(loaded and self._run_state != "running")
 
     def estimated_load(self, bitrate: int) -> float | None:
@@ -581,7 +649,7 @@ class ReplayView(ModeView):
             "gap_ms": self.gap_spin.value(),
         }
         if self.recording:
-            state["frames"] = self.checklist.checked()
+            state["frames"] = self._frames_checked
             state["window"] = list(self._window)
         s.setValue("replay/state", json.dumps(state))
 
@@ -604,9 +672,8 @@ class ReplayView(ModeView):
     def _apply_saved_filters(self, state: dict) -> None:
         rec = self.recording
         if "frames" in state:
-            self.checklist.blockSignals(True)
-            self.checklist.set_checked(state["frames"])
-            self.checklist.blockSignals(False)
+            known = {i.name for i in self._frame_items}
+            self._frames_checked = [n for n in state["frames"] if n in known]
         window = state.get("window")
         if window and len(window) == 2:
             lo, hi = (min(max(int(v), rec.start_ns), rec.end_ns) for v in window)

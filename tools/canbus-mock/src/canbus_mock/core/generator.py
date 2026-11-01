@@ -12,10 +12,11 @@ from typing import Literal
 
 from canbus_mock.core.dbc import FrameSpec, ValidationError
 from canbus_mock.core.frames import OutFrame, Schedule, Scheduled, build_frame
-from canbus_mock.core.values import ValueSource, default_source, draw
+from canbus_mock.core.values import Constant, ValueSource, default_source, draw
 
 DEFAULT_PERIOD_S = 1.0
 Mode = Literal["periodic", "sequential", "random"]
+Phase = Literal["spread", "aligned"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +58,7 @@ class GeneratorConfig:
     gap_s: float = 0.01
     repeat: bool = True
     count: int = 100
+    phase: Phase = "spread"
 
 
 class LivePlans:
@@ -82,19 +84,30 @@ def make_schedule(config: GeneratorConfig, plans: LivePlans, rng: random.Random)
     if not config.order:
         raise ValueError("select at least one frame")
     if config.mode == "periodic":
-        return PeriodicSchedule(plans, config.order, rng)
+        return PeriodicSchedule(plans, config.order, rng, config.phase)
     if config.mode == "sequential":
         return SequentialSchedule(plans, config.order, config.gap_s, config.repeat, rng)
     return RandomSchedule(plans, config.order, config.gap_s, config.repeat, config.count, rng)
 
 
 class _RenderingSchedule:
-    """Caches the rendered frame between peek() and advance()."""
+    """Caches the rendered frame between peek() and advance(), and all-constant frames across sends."""
 
     def __init__(self, plans: LivePlans, rng: random.Random) -> None:
         self._plans = plans
         self._rng = rng
         self._pending: Scheduled | None = None
+        self._constant: dict[str, tuple[FramePlan, OutFrame]] = {}
+
+    def _render(self, name: str) -> OutFrame:
+        plan = self._plans[name]
+        cached = self._constant.get(name)
+        if cached is not None and cached[0] is plan:  # a live edit swaps the plan object
+            return cached[1]
+        frame = render(plan, self._rng)
+        if all(isinstance(src, Constant) for src in plan.sources.values()):
+            self._constant[name] = (plan, frame)
+        return frame
 
     def _next(self) -> tuple[float, str] | None:
         raise NotImplementedError
@@ -108,7 +121,7 @@ class _RenderingSchedule:
             if nxt is None:
                 return None
             at, name = nxt
-            self._pending = Scheduled(at, render(self._plans[name], self._rng))
+            self._pending = Scheduled(at, self._render(name))
         return self._pending
 
     def advance(self) -> None:
@@ -118,15 +131,24 @@ class _RenderingSchedule:
 
 
 class PeriodicSchedule(_RenderingSchedule):
-    """Each frame on its own period; a period change re-times that frame's next send."""
+    """Each frame on its own period; a period change re-times that frame's next send.
 
-    def __init__(self, plans: LivePlans, order: tuple[str, ...], rng: random.Random) -> None:
+    With phase "spread", frames sharing a period start evenly spaced across it (like independent
+    ECUs) instead of all falling due at t=0 and queueing behind each other.
+    """
+
+    def __init__(self, plans: LivePlans, order: tuple[str, ...], rng: random.Random, phase: Phase = "spread") -> None:
         super().__init__(plans, rng)
         self._seq = 0
         # (at, seq, name, last_at, period used to compute at; None for the first send)
         self._heap: list[tuple[float, int, str, float, float | None]] = []
+        groups: dict[float, list[str]] = {}
         for name in order:
-            self._push(0.0, name, 0.0, None)
+            groups.setdefault(round(plans[name].period_s, 9), []).append(name)
+        for period, names in groups.items():
+            for k, name in enumerate(names):
+                offset = round(k * period / len(names), 9) if phase == "spread" else 0.0
+                self._push(offset, name, offset, None)
 
     def _push(self, at: float, name: str, last_at: float, period: float | None) -> None:
         heapq.heappush(self._heap, (at, self._seq, name, last_at, period))

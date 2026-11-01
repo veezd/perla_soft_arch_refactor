@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QToolBar,
     QToolButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -24,13 +25,13 @@ from canbus_mock.core.bus import SocketCanSink, list_interfaces
 from canbus_mock.core.busload import DEFAULT_BITRATE, frame_bits, load_level
 from canbus_mock.core.dbc import Dbc, DbcError, find_repo_dbc
 from canbus_mock.core.engine import SendEngine, SendError, Stats
-from canbus_mock.gui.bus_log import BusLogDock
+from canbus_mock.gui.bus_log import BusLogStrip
 from canbus_mock.gui.crt import CrtOverlay
 from canbus_mock.gui.mode_view import ModeView, RunState
 from canbus_mock.gui.settings_dialog import SettingsDialog
-from canbus_mock.gui.theme import Theme, apply_theme, blink, current_theme, glow, set_state
+from canbus_mock.gui.theme import Theme, apply_theme, blink, current_theme, glow, icon, set_state
 
-DRAIN_MS = 33
+DRAIN_MS = 100  # every GUI refresh competes with the send thread for the GIL; 10 Hz is plenty
 IFACE_POLL_MS = 2000
 NO_IFACE_HINT = "no CAN interface: run sudo scripts/setup-vcan.sh"
 STATE_TEXT = {"stopped": "█ STOPPED", "running": "█ RUNNING", "paused": "▌▌ PAUSED"}
@@ -41,7 +42,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = settings
         self.setWindowTitle("canbus-mock")
-        self.setMinimumSize(1100, 680)
+        self.setMinimumSize(1100, 620)
         self.engine = SendEngine()
         self.sink: SocketCanSink | None = None
         self.dbc: Dbc | None = None
@@ -60,12 +61,16 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(v)
             v.status.connect(self.show_status)
             v.load_changed.connect(self._update_load)
-        self.setCentralWidget(self.stack)
+        self.bus_log = BusLogStrip(self)
+        central = QWidget()
+        column = QVBoxLayout(central)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self.stack, 1)
+        column.addWidget(self.bus_log)
+        self.setCentralWidget(central)
 
         self._build_toolbar()
-        self.bus_log = BusLogDock(self)
-        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.bus_log)
-        self.resizeDocks([self.bus_log], [230], Qt.Orientation.Vertical)
         self._build_statusbar()
         self.overlay = CrtOverlay(self)
         self.overlay.set_enabled(current_theme().crt)
@@ -85,6 +90,7 @@ class MainWindow(QMainWindow):
         tb.setObjectName("mainToolbar")
         tb.setMovable(False)
         tb.setFloatable(False)
+        tb.setIconSize(QSize(16, 16))
         self.addToolBar(tb)
 
         self.mode_group = QButtonGroup(self)
@@ -145,7 +151,9 @@ class MainWindow(QMainWindow):
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         spacer.setStyleSheet("background: transparent;")
         tb.addWidget(spacer)
-        self.settings_btn = QToolButton(text="SETTINGS")
+        self.settings_btn = QToolButton()
+        self.settings_btn.setIcon(icon("cog"))
+        self.settings_btn.setToolTip("Settings")
         self.settings_btn.clicked.connect(self._open_settings)
         tb.addWidget(self.settings_btn)
 
@@ -355,6 +363,8 @@ class MainWindow(QMainWindow):
         apply_theme(QApplication.instance(), theme)
         self.overlay.set_enabled(theme.crt)
         glow(self.state_label)
+        self.settings_btn.setIcon(icon("cog"))
+        self.bus_log.refresh_theme()
         for v in self.views:
             if hasattr(v, "refresh_theme"):
                 v.refresh_theme()
@@ -387,6 +397,7 @@ class MainWindow(QMainWindow):
         self.load_dbc(path)
         for v in self.views:
             v.restore_state(s)
+        self.bus_log.restore_state(s)
         mode = int(s.value("mode", 0))
         self.stack.setCurrentIndex(mode)
         self.mode_buttons[mode].setChecked(True)
@@ -406,5 +417,7 @@ class MainWindow(QMainWindow):
         s.setValue("crt", theme.crt)
         for v in self.views:
             v.save_state(s)
+        self.bus_log.save_state(s)
+        self.bus_log.window.close()
         s.sync()
         super().closeEvent(event)

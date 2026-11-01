@@ -36,7 +36,7 @@ def main() -> int:
     from canbus_mock.gui.main_window import MainWindow
 
     window = MainWindow(settings)
-    window.resize(1440, 900)
+    window.resize(*(int(v) for v in os.environ.get("SNAP_SIZE", "1440x900").split("x")))
     window._switch_mode(0 if args.mode == "replay" else 1)
     if args.recording and hasattr(window.replay, "load"):
         window.replay.load(args.recording, sync=True)

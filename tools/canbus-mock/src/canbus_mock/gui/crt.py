@@ -21,7 +21,7 @@ class CrtOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._scanline = self._make_scanline()
-        self._vignette: QPixmap | None = None
+        self._layer: QPixmap | None = None  # scanlines + vignette, flattened once per size
         parent.installEventFilter(self)
         self.setGeometry(parent.rect())
         self.raise_()
@@ -32,16 +32,15 @@ class CrtOverlay(QWidget):
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         if obj is self.parent() and event.type() == QEvent.Type.Resize:
             self.setGeometry(self.parentWidget().rect())
-            self._vignette = None
+            self._layer = None
             self.raise_()
         return False
 
     def paintEvent(self, event) -> None:
-        if self._vignette is None or self._vignette.size() != self.size():
-            self._vignette = self._make_vignette()
+        if self._layer is None or self._layer.size() != self.size():
+            self._layer = self._make_layer()
         p = QPainter(self)
-        p.drawTiledPixmap(event.rect(), self._scanline, event.rect().topLeft())
-        p.drawPixmap(event.rect(), self._vignette, event.rect())
+        p.drawPixmap(event.rect(), self._layer, event.rect())  # one blit of the dirty rect
 
     @staticmethod
     def _make_scanline() -> QPixmap:
@@ -55,9 +54,12 @@ class CrtOverlay(QWidget):
         p.end()
         return pm
 
-    def _make_vignette(self) -> QPixmap:
+    def _make_layer(self) -> QPixmap:
         pm = QPixmap(self.size())
         pm.fill(Qt.GlobalColor.transparent)
+        tiles = QPainter(pm)
+        tiles.drawTiledPixmap(pm.rect(), self._scanline)
+        tiles.end()
         w, h = self.width(), self.height()
         g = QRadialGradient(QPointF(w / 2, h / 2), max(w, h) * 0.75)
         edge = QColor(BACKGROUND)
