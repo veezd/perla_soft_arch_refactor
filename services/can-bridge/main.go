@@ -1,37 +1,101 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
-	"fmt"
+	"log/slog"
 	"net"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
-	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal"
+	dbcGen "github.com/Eko-Energia/Perla-main/services/can-bridge/internal/can-dbc-gen"
+	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/canbus"
+	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
+	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/logging"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/server"
 
 	canGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1"
 
 	"go.einride.tech/can"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 )
 
 func main() {
-	var ifName *string = flag.String("i", "vcan0", "Interface name (can*,vcan*)")
+	ifName := flag.String("i", "vcan0", "Interface name (can*,vcan*)")
+	addr := flag.String("addr", "localhost:50051", "gRPC listen address")
+	logLevel := flag.String("log-level", "info", "debug|info|warn|error")
 	flag.Parse()
 
-	rawFramesCh := make(chan can.Frame)        // kanal z surowymi ramkami can-handler -> frame-decoder
-	go internal.HandleCan(ifName, rawFramesCh) // utrzymuje polaczenie z can'em i przekazuje dalej surowe ramki do obrobki
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(*logLevel)); err != nil {
+		slog.Error("invalid -log-level", "err", err)
+		os.Exit(2)
+	}
+	slog.SetDefault(slog.New(logging.New(level)))
 
-	grpcOutputCh := make(chan *canGrpc.DecodedFrame)
-	go internal.HandleDecoding(rawFramesCh, grpcOutputCh)
+	// Przy bledzie konczymy z kodem != 0, systemd (Restart=on-failure) podniesie usluge ponownie.
+	if err := run(*ifName, *addr); err != nil {
+		slog.Error("can-bridge stopped", "err", err)
+		os.Exit(1)
+	}
+}
 
-	lis, err := net.Listen("tcp", "localhost:50051")
+func run(ifName, addr string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	bus, err := canbus.Open(ctx, ifName)
 	if err != nil {
-		fmt.Println(err)
-		panic("failed to listen on port 50051")
+		return err
+	}
+	defer bus.Close()
+
+	lis, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
 	}
 
+	frameCodec := codec.New(dbcGen.Messages().Database())
+	bridge := server.NewServer(frameCodec, bus)
 	grpcServer := grpc.NewServer()
-	canGrpc.RegisterCanBridgeServer(grpcServer, server.NewServer(grpcOutputCh))
-	grpcServer.Serve(lis)
-	select {}
+	canGrpc.RegisterCanBridgeServiceServer(grpcServer, bridge)
+
+	slog.Info("can-bridge started", "interface", ifName, "addr", lis.Addr().String())
+
+	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return bus.Receive(ctx, func(f can.Frame, receivedAt time.Time, local bool) {
+			if f.IsRemote {
+				return // ramki RTR nie niosa sygnalow
+			}
+			decoded, err := frameCodec.Decode(f, receivedAt)
+			if err != nil {
+				// ramki spoza DBC sa na magistrali normalne, nie zasmiecamy journala
+				if !errors.Is(err, codec.ErrUnknownFrame) {
+					slog.Warn("failed to decode frame", "frame", f.String(), "err", err)
+				}
+				return
+			}
+			source := canGrpc.FrameSource_FRAME_SOURCE_RECEIVED
+			if local {
+				source = canGrpc.FrameSource_FRAME_SOURCE_TRANSMITTED
+			}
+			bridge.Publish(decoded, source)
+		})
+	})
+	g.Go(func() error {
+		return grpcServer.Serve(lis)
+	})
+	g.Go(func() error {
+		<-ctx.Done()
+		slog.Info("shutting down")
+		bridge.Shutdown()
+		grpcServer.GracefulStop()
+		return nil
+	})
+	return g.Wait()
 }
