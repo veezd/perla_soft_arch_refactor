@@ -1,0 +1,30 @@
+VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: NodeA NodeB
+
+BO_ 256 Motor: 8 NodeA
+ SG_ Speed : 0|16@1+ (0.1,0) [0|500] "km/h" Vector__XXX
+ SG_ Torque : 16|16@1- (0.5,-10) [0|0] "Nm" Vector__XXX
+ SG_ Gear : 32|2@1+ (1,0) [0|3] "" Vector__XXX
+ SG_ Enabled : 34|1@1+ (1,0) [0|1] "" Vector__XXX
+ SG_ Temp : 40|8@1+ (1,-40) [-40|215] "degC" Vector__XXX
+
+BO_ 2566869221 Charger_OUT: 8 NodeB
+ SG_ Voltage : 0|16@1+ (0.1,0) [0|1000] "V" Vector__XXX
+
+BO_ 95 Pedals_END: 0 NodeA
+
+BO_ 300 NoCycle: 2 NodeB
+ SG_ Raw : 0|16@1+ (1,0) [0|0] "" Vector__XXX
+
+BA_DEF_ BO_ "GenMsgCycleTime" INT 0 65535;
+BA_DEF_DEF_ "GenMsgCycleTime" 0;
+BA_ "GenMsgCycleTime" BO_ 256 100;
+BA_ "GenMsgCycleTime" BO_ 2566869221 1000;
+BA_ "GenMsgCycleTime" BO_ 95 500;
+VAL_ 256 Gear 0 "P" 1 "R" 2 "N" 3 "D" ;
+VAL_ 300 Raw 0 "Off" 100 "On" ;
