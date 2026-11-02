@@ -1,0 +1,75 @@
+# data-logger
+
+Background service that subscribes to **every** frame published by `services/can-bridge` over gRPC and writes it to local CSV files. These are meant to be read by people (pandas, Grafana, LibreOffice with filters) and imported into a time-series database. `services/data-archiver` later merges them into Parquet.
+
+The logger only stores what can-bridge delivers. Frames outside the DBC and frames dropped by the bridge are the bridge's concern.
+
+## Output
+
+Two logs, both under `data_dir` (default `/var/lib/perla/logs`):
+
+| Directory | One row per | Columns |
+|-----------|-------------|---------|
+| `raw/` | CAN frame | `timestamp,id,data` |
+| `signals/` | decoded signal (every signal of a frame shares its timestamp) | `timestamp,frame_id,frame_name,signal_name,value,unit,label` |
+
+```csv
+timestamp,id,data
+2026-11-02T08:15:00.123456Z,0x41,2A00F4FF
+```
+```csv
+timestamp,frame_id,frame_name,signal_name,value,unit,label
+2026-11-02T08:15:00.123456Z,0x41,Pedals_JTSN_WORKS,AccelPedal,42,%,
+2026-11-02T08:15:00.123456Z,0x41,Pedals_JTSN_WORKS,Steering,-12.3,deg,
+```
+
+- `timestamp` is when can-bridge received the frame, as RFC 3339 in UTC with microseconds.
+- `id` / `frame_id` is the DBC ID in hex (extended IDs without the flag bit). `data` is the payload in hex, and its length is the DLC.
+- `value` is the physical value (`raw * scale + offset`). `label` is the `VAL_` description, when there is one.
+- Each file has a header row and uses standard CSV quoting.
+
+### Files and rotation
+
+- The file being written is `<kind>_<YYYYMMDD-HHMM>.csv.part`. The time is the UTC start of its rotation period.
+- At the end of the period (`rotate_interval`, default 1 h), or when the file reaches `rotate_size_mb` (default 512 MB), it is closed and renamed to `.csv`. Only `.csv` files are complete, and only those are picked up by the archiver.
+- A second file in the same period (after the size cap or a restart) gets `_1`, `_2`, …
+- No file is created while no frames arrive.
+
+At the current DBC load (~820 frames/s, ~1900 signal values/s) that is about 150 MB/h of `raw` and 400 MB/h of `signals`.
+
+## Crash resistance
+
+| Failure | What happens |
+|---------|--------------|
+| PC crash / power loss | Rows are fsynced every `fsync_interval` (default 5 s), so at most that much is lost. On the next start, the leftover `.part` file has its partial last row cut and is renamed to `.csv`. A `.part` file without data rows is removed. |
+| data-logger crash | systemd restarts it after 2 s (`Restart=always`, no start limit). Recovery works as above. |
+| can-bridge down or restarting | The logger keeps reconnecting with backoff (0.5 s → 10 s) and logs a warning about every 5 minutes. Files are not affected. |
+| Disk write error | The logger exits with an error and systemd restarts it. |
+| Clean stop (`SIGTERM`) | Buffered frames are written, and the open files are fsynced and renamed to `.csv`. |
+
+After a reconnect, can-bridge first resends the last known frame of every ID with its original timestamp. Those rows are logged again, as agreed, and can be deduplicated downstream.
+
+## Configuration
+
+Settings live in `perla.yaml` under `services.data-logger` and are filled into the unit on `scripts/services.sh install`:
+
+| Key | Flag | Default |
+|-----|------|---------|
+| `bridge_addr` | `-addr` | `localhost:50051` |
+| `data_dir` | `-dir` | `/var/lib/perla/logs` |
+| `fsync_interval` | `-fsync-interval` | `5s` |
+| `rotate_interval` | `-rotate-interval` | `1h` (UTC aligned, ≥ 1m) |
+| `rotate_size_mb` | `-rotate-size-mb` | `512` |
+
+`-log-level debug|info|warn|error` is also available.
+
+## Run
+
+```bash
+scripts/generate.sh && scripts/build.sh data-logger
+build/data-logger -dir /tmp/perla-logs            # by hand
+sudo scripts/services.sh install data-logger      # as perla-data-logger.service
+scripts/services.sh logs data-logger
+```
+
+**Requires** can-bridge to treat an `add` with an empty ID list as a subscription to all frames.

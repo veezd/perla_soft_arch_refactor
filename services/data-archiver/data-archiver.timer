@@ -1,0 +1,14 @@
+# Template, installed by scripts/services.sh as /etc/systemd/system/perla-data-archiver.timer.
+# @CFG_WINDOW@ is services.data-archiver.window from perla.yaml (systemd time span, e.g. 4h).
+
+[Unit]
+Description=Run Perla data archiver every @CFG_WINDOW@
+
+[Timer]
+# Shortly after boot (catches up when the PC was off), then every window after the last run
+OnBootSec=5min
+OnUnitActiveSec=@CFG_WINDOW@
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
