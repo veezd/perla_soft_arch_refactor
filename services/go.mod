@@ -3,6 +3,7 @@ module github.com/Eko-Energia/Perla-main/services
 go 1.27.1
 
 require (
+	github.com/eclipse/paho.mqtt.golang v1.5.1
 	github.com/parquet-go/parquet-go v0.32.0
 	go.einride.tech/can v0.17.0
 	golang.org/x/sync v0.22.0
@@ -12,6 +13,7 @@ require (
 )
 
 require (
+	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/andybalholm/brotli v1.1.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.17.9 // indirect
