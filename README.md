@@ -20,7 +20,7 @@ Need bash, git and [mikefarah/yq](https://github.com/mikefarah/yq) v4. Run `scri
 
 | Script | Purpose |
 |--------|---------|
-| `setup.sh [--can] [--services]` | First-time setup: check, sync, generate, deps, build (optionally CAN up and service install) |
+| `setup.sh [--can] [--services]` | First-time setup: check, sync, generate, deps, build (optionally CAN networkd config and service install) |
 | `update.sh [--services]` | `git pull --ff-only`, then sync, generate, deps, build (optionally reinstall installed services) |
 | `check.sh` | Verify dependencies, CAN, monorepo content and build health |
 | `sync.sh` | Clone/fast-forward `can-db/` and external repos; repos with local changes are skipped |
@@ -28,9 +28,12 @@ Need bash, git and [mikefarah/yq](https://github.com/mikefarah/yq) v4. Run `scri
 | `build.sh [name…]` | Build Go services into `build/` |
 | `services.sh install\|uninstall\|status\|restart\|logs [name…]` | Install `build/<name>` as `/usr/local/bin/perla-<name>` and `services/<name>/<name>.service` as `perla-<name>.service` |
 | `can.sh up\|down\|status [iface]` | Bring `can.interface` up (vcan created, real CAN set to `can.bitrate`) |
+| `can.sh install\|uninstall` | Install systemd-networkd config from `scripts/networkd/` so `vcan0` and every `can*` adapter come up at boot |
 | `clean.sh [--all] [-y]` | Remove generated output; `--all` also empties `can-db/` and external clones |
 
 Service unit templates may use `@BIN@`, `@CAN_IFACE@` and `@USER@`, filled in on install.
+On a vehicle: `scripts/can.sh install`, `scripts/build.sh`, `scripts/services.sh install`. After that
+`perla-can-bridge.service` starts at boot and restarts whenever it stops.
 
 ## Generated code
 

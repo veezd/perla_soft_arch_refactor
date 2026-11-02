@@ -1,0 +1,9 @@
+# Installed by scripts/can.sh install into /etc/systemd/network/.
+# Brings vcan0 up.
+
+[Match]
+Name=vcan0
+
+[Link]
+# CAN has no IP, don't hold up network-online.target
+RequiredForOnline=no

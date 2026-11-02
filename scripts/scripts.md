@@ -40,7 +40,8 @@ Zwykłe wartości są podmieniane pojedynczo. **Listy, np. `external`, są zast�
 | Zmiana w `proto/` lub w pliku DBC | `scripts/generate.sh`, potem `scripts/build.sh` |
 | Zmiana w kodzie serwisu w Go | `scripts/build.sh` |
 | Testy lokalne z wirtualnym CAN | `scripts/can.sh up` |
-| Uruchomienie serwisów w tle na pojeździe | `scripts/build.sh`, potem `scripts/services.sh install` |
+| Interfejsy CAN podnoszone automatycznie przy starcie systemu | `scripts/can.sh install` |
+| Uruchomienie serwisów w tle na pojeździe | `scripts/can.sh install`, `scripts/build.sh`, potem `scripts/services.sh install` |
 | Zwolnienie miejsca lub czysty start | `scripts/clean.sh` (lub `--all`) |
 
 ## Opis skryptów
@@ -53,7 +54,7 @@ Pierwsza konfiguracja repo. Można go uruchamiać wielokrotnie. Kolejno:
 4. pobiera moduły Go (`go mod download`) i robi `uv sync` w każdym `tools/<nazwa>/` z `pyproject.toml`,
 5. buduje serwisy (`build.sh`).
 
-Opcja `--can` dodatkowo podnosi interfejs CAN, a `--services` instaluje serwisy systemd. Obie wymagają sudo.
+Opcja `--can` dodatkowo instaluje konfigurację systemd-networkd dla CAN (`can.sh install`), więc interfejsy są podnoszone od razu i przy każdym starcie. Opcja `--services` instaluje serwisy systemd. Obie wymagają sudo.
 
 ### `update.sh [--services]`
 Codzienna aktualizacja. Robi `git pull --ff-only`, a potem to samo co `setup.sh`: sync, generowanie, zależności i budowanie. Jeśli masz niezacommitowane zmiany, pomija `git pull` (z ostrzeżeniem). Jeśli gałąź się rozjechała z remote, przerywa i trzeba to rozwiązać ręcznie. Opcja `--services` przeinstalowuje i restartuje **już zainstalowane** serwisy.
@@ -107,25 +108,42 @@ Przykładowy szablon:
 
 ```ini
 [Unit]
-Description=Perla CAN bridge
-After=network.target
+Description=Perla CAN bridge (SocketCAN <-> gRPC)
+After=network.target systemd-networkd.service
+StartLimitIntervalSec=0
 
 [Service]
+Type=simple
 User=@USER@
-ExecStart=@BIN@ -i @CAN_IFACE@
-Restart=on-failure
+ExecStart=@BIN@ -i @CAN_IFACE@ -addr localhost:50051 -log-level info
+Restart=always
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-### `can.sh <up|down|status> [interfejs]`
+Tak wygląda `services/can-bridge/can-bridge.service`. `Restart=always` razem ze `StartLimitIntervalSec=0` sprawia, że systemd podnosi serwis po każdym zakończeniu i nigdy nie przestaje próbować, np. gdy adapter CAN jest odłączony. Sam interfejs CAN konfiguruje systemd-networkd (`can.sh install`), a nie jednostka serwisu.
+
+### `can.sh <up|down|status|install|uninstall> [interfejs]`
 Obsługa interfejsu CAN (domyślnie `can.interface`):
 - `up`: interfejs `vcan*` jest tworzony jako wirtualny, każdy inny jest konfigurowany jako prawdziwy adapter z `can.bitrate`; w obu przypadkach interfejs zostaje podniesiony,
 - `down`: opuszcza interfejs,
-- `status`: pokazuje szczegóły i statystyki.
+- `status`: pokazuje szczegóły i statystyki,
+- `install`: kopiuje pliki z `scripts/networkd/` do `/etc/systemd/network/` (podmieniając `@CAN_BITRATE@` na `can.bitrate`), włącza `systemd-networkd` i od razu stosuje konfigurację. Od tej pory `vcan0` i każdy adapter `can*` są podnoszone przy każdym starcie systemu,
+- `uninstall`: usuwa te pliki. `systemd-networkd` zostaje włączony, a interfejsy zostają w obecnym stanie do restartu.
 
-`up` i `down` wymagają sudo. Po restarcie komputera wirtualny interfejs znika, więc trzeba ponownie uruchomić `scripts/can.sh up`.
+Wszystkie polecenia poza `status` wymagają sudo. Po `up` bez `install` wirtualny interfejs znika po restarcie komputera.
+
+Pliki w `scripts/networkd/`:
+
+| Plik | Działanie |
+|------|-----------|
+| `80-perla-vcan0.netdev` | tworzy wirtualny interfejs `vcan0` |
+| `80-perla-vcan0.network` | podnosi `vcan0` |
+| `80-perla-can.network` | ustawia bitrate (`@CAN_BITRATE@`) i automatyczny restart po bus-off dla `can*`, potem je podnosi |
+
+systemd-networkd zarządza tylko interfejsami pasującymi do tych plików, więc może działać obok NetworkManagera. Na Fedorze wymaga pakietu `systemd-networkd`.
 
 ### `clean.sh [--all] [-y]`
 Domyślnie usuwa tylko to, co da się odtworzyć: oba foldery `grpc-gen`, pliki `*.dbc.go`, zawartość `build/` oraz katalogi `.venv` narzędzi. Z `--all` dodatkowo czyści `can-db/` i usuwa klony `*_ext`, **razem z lokalnymi zmianami w nich**, dlatego wcześniej pyta o potwierdzenie. Opcja `-y` pomija to pytanie. Po `clean.sh` uruchom `setup.sh`, żeby wszystko odtworzyć.
