@@ -14,6 +14,22 @@ can:
   # Used only for real adapters (scripts/can.sh up)
   bitrate: 500000
 
+# Settings of systemd services, filled into services/<name>/<name>.{service,timer}
+# as @CFG_<KEY>@ by scripts/services.sh install (re-run install after changing them).
+services:
+  telemetry-uplink:
+    # can-bridge gRPC address
+    bridge_addr: localhost:50051
+    # Local mosquitto broker that forwards telemetry to pitstop
+    mqtt_host: localhost
+    mqtt_port: 1883
+    # Topic pitstop subscribes to
+    topic: telemetry/updates
+    # How often the collected frames are sent as one batch (Go duration)
+    send_interval: 500ms
+    # Max batches kept while the broker is unreachable, oldest dropped first
+    buffer_batches: 60
+
 # Extra repos cloned into tools/<name>_ext or services/<name>_ext
 external: []
 #  - name: foo
