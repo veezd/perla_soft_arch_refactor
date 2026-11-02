@@ -6,10 +6,13 @@
 # install copies:
 #   build/<name>                  → /usr/local/bin/perla-<name>
 #   services/<name>/<name>.service → /etc/systemd/system/perla-<name>.service
-# and replaces these placeholders in the unit:
+# and, when present, services/<name>/<name>.timer → /etc/systemd/system/perla-<name>.timer
+# (the timer is enabled instead of the service). Placeholders replaced in unit and timer:
 #   @BIN@        /usr/local/bin/perla-<name>
 #   @CAN_IFACE@  can.interface from perla.yaml
 #   @USER@       the user who ran the script (SUDO_USER when run with sudo)
+#   @CFG_<KEY>@  services.<name>.<key> from perla.yaml, key upper-cased with - → _
+#                (e.g. services.data-logger.fsync_interval → @CFG_FSYNC_INTERVAL@)
 # ==============================================================================
 set -euo pipefail
 
@@ -23,7 +26,8 @@ show_help() {
 Usage: $(basename "$0") <command> [name...]
 
 Commands:
-  install     Copy build/<name> and its unit, then enable and (re)start it
+  install     Copy build/<name> and its unit (and timer, if any), then enable and
+              (re)start it, or its timer when it has one
               (default: every service with a services/<name>/<name>.service template)
   uninstall   Stop, disable and remove the unit and binary (default: all installed)
   status      Show unit status (default: all installed)
@@ -55,10 +59,35 @@ else
 fi
 
 unit_of() { echo "perla-$1.service"; }
+timer_of() { echo "perla-$1.timer"; }
+
+# True when the service is driven by an installed timer
+has_timer() { [ -f "$UNIT_DIR/$(timer_of "$1")" ]; }
+
+# render <template> <name> <output>: fills in every placeholder, fails on unknown @CFG_*@
+render() {
+    local template="$1" name="$2" out="$3" key value placeholder
+    sed -e "s|@BIN@|$BIN_DIR/perla-$name|g" \
+        -e "s|@CAN_IFACE@|$CAN_IFACE|g" \
+        -e "s|@USER@|$SERVICE_USER|g" \
+        "$template" >"$out"
+
+    while IFS='=' read -r key value; do
+        [ -n "$key" ] || continue
+        placeholder="@CFG_$(tr 'a-z-' 'A-Z_' <<<"$key")@"
+        value="$(sed 's/[\\|&]/\\&/g' <<<"$value")" # escape for sed replacement
+        sed -i "s|$placeholder|$value|g" "$out"
+    done < <(cfg ".services[\"$name\"] // {} | to_entries | .[] | .key + \"=\" + (.value | tostring)")
+
+    local missing
+    missing="$(grep -o '@CFG_[A-Z0-9_]*@' "$out" | sort -u | tr '\n' ' ' || true)"
+    [ -z "$missing" ] || die "$(basename "$template"): no value in perla.yaml (services.$name) for: $missing"
+}
 
 install_service() {
     local name="$1"
     local template="$ROOT_DIR/services/$name/$name.service"
+    local timer_template="$ROOT_DIR/services/$name/$name.timer"
     local binary="$ROOT_DIR/build/$name"
     local target_bin="$BIN_DIR/perla-$name"
     local unit
@@ -67,17 +96,23 @@ install_service() {
     [ -f "$template" ] || die "No unit template: services/$name/$name.service"
     [ -x "$binary" ] || die "Not built: build/$name (run scripts/build.sh $name)"
 
-    local rendered
+    local rendered rendered_timer
     rendered="$(mktemp)"
-    sed -e "s|@BIN@|$target_bin|g" \
-        -e "s|@CAN_IFACE@|$CAN_IFACE|g" \
-        -e "s|@USER@|$SERVICE_USER|g" \
-        "$template" >"$rendered"
+    rendered_timer="$(mktemp)"
+    render "$template" "$name" "$rendered"
+    [ -f "$timer_template" ] && render "$timer_template" "$name" "$rendered_timer"
 
     as_root install -m 0755 "$binary" "$target_bin"
     as_root install -m 0644 "$rendered" "$UNIT_DIR/$unit"
-    rm -f "$rendered"
-    ok "$unit → $target_bin"
+    if [ -f "$timer_template" ]; then
+        as_root install -m 0644 "$rendered_timer" "$UNIT_DIR/$(timer_of "$name")"
+        ok "$unit + $(timer_of "$name") → $target_bin"
+    else
+        # the service may have had a timer in an older version
+        as_root rm -f "$UNIT_DIR/$(timer_of "$name")"
+        ok "$unit → $target_bin"
+    fi
+    rm -f "$rendered" "$rendered_timer"
 }
 
 case "$COMMAND" in
@@ -90,6 +125,13 @@ case "$COMMAND" in
         done
         as_root systemctl daemon-reload
         for name in "${NAMES[@]}"; do
+            if has_timer "$name"; then
+                # the service is started by its timer, so only the timer is enabled
+                as_root systemctl enable --quiet "$(timer_of "$name")"
+                as_root systemctl restart "$(timer_of "$name")"
+                ok "$(timer_of "$name") enabled and running"
+                continue
+            fi
             as_root systemctl enable --quiet "$(unit_of "$name")"
             # restart (not just start) so an updated binary is picked up
             as_root systemctl restart "$(unit_of "$name")"
@@ -99,21 +141,28 @@ case "$COMMAND" in
     uninstall)
         step "Uninstalling services"
         for name in "${NAMES[@]}"; do
+            as_root systemctl disable --now --quiet "$(timer_of "$name")" 2>/dev/null || true
             as_root systemctl disable --now --quiet "$(unit_of "$name")" 2>/dev/null || true
-            as_root rm -f "$UNIT_DIR/$(unit_of "$name")" "$BIN_DIR/perla-$name"
+            as_root rm -f "$UNIT_DIR/$(unit_of "$name")" "$UNIT_DIR/$(timer_of "$name")" "$BIN_DIR/perla-$name"
             ok "$(unit_of "$name") removed"
         done
         as_root systemctl daemon-reload
         ;;
     status)
         units=()
-        for name in "${NAMES[@]}"; do units+=("$(unit_of "$name")"); done
+        for name in "${NAMES[@]}"; do
+            units+=("$(unit_of "$name")")
+            if has_timer "$name"; then units+=("$(timer_of "$name")"); fi
+        done
         systemctl status --no-pager "${units[@]}" || true
         ;;
     restart)
         for name in "${NAMES[@]}"; do
-            as_root systemctl restart "$(unit_of "$name")"
-            ok "$(unit_of "$name") restarted"
+            # for timer-driven services restart the timer, not the job itself
+            unit="$(unit_of "$name")"
+            if has_timer "$name"; then unit="$(timer_of "$name")"; fi
+            as_root systemctl restart "$unit"
+            ok "$unit restarted"
         done
         ;;
     logs)
