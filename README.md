@@ -26,11 +26,19 @@ Need bash, git and [mikefarah/yq](https://github.com/mikefarah/yq) v4. Run `scri
 | `sync.sh` | Clone/fast-forward `can-db/` and external repos; repos with local changes are skipped |
 | `generate.sh` | Generate gRPC code and DBC bindings |
 | `build.sh [name…]` | Build Go services into `build/` |
-| `services.sh install\|uninstall\|status\|restart\|logs [name…]` | Install `build/<name>` as `/usr/local/bin/perla-<name>` and `services/<name>/<name>.service` as `perla-<name>.service` |
+| `services.sh install\|uninstall\|status\|restart\|logs [name…]` | Install `build/<name>` as `/usr/local/bin/perla-<name>` and `services/<name>/<name>.service` (+ optional `<name>.timer`) as `perla-<name>.service` |
 | `can.sh up\|down\|status [iface]` | Bring `can.interface` up (vcan created, real CAN set to `can.bitrate`) |
 | `clean.sh [--all] [-y]` | Remove generated output; `--all` also empties `can-db/` and external clones |
 
-Service unit templates may use `@BIN@`, `@CAN_IFACE@` and `@USER@`, filled in on install.
+Service unit templates may use `@BIN@`, `@CAN_IFACE@`, `@USER@` and `@CFG_<KEY>@` (from `services.<name>.<key>` in `perla.yaml`), filled in on install.
+
+## Services
+
+| Service | Purpose |
+|---------|---------|
+| [can-bridge](services/can-bridge/) | SocketCAN ⇄ gRPC bridge, decodes frames with the DBC |
+| [data-logger](services/data-logger/README.md) | Logs every bridge frame to hourly CSV files (raw frames + decoded signals) |
+| [data-archiver](services/data-archiver/README.md) | Every 4 h (timer) merges closed CSV logs into sorted, zstd Parquet files |
 
 ## Generated code
 
