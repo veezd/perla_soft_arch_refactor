@@ -99,4 +99,4 @@ Run `scripts/generate.sh`. Its output is never committed:
 
 - `services/grpc-gen/` – Go protobuf/gRPC code
 - `tools/grpc-gen/` – Python protobuf/gRPC code
-- `services/**/can-dbc-gen/` – Go DBC bindings from einride `cantool` (only `CAN_API.md` is tracked)
+- `services/internal/candb/gen/` – Go DBC bindings from einride `cantool` (package `candbgen`, shared by all services through `services/internal/candb`; the hand-written `CAN_API.md` next to it is tracked)

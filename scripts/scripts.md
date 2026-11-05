@@ -84,7 +84,7 @@ Klonuje lub aktualizuje `can-db/` oraz każde repo z listy `external`, ustawiaj�
 Generuje kod, który **nigdy nie jest commitowany**:
 - `services/grpc-gen/`: kod Go z `proto/` (buf),
 - `tools/grpc-gen/`: kod Python z `proto/` (buf, razem z `*_pb2_grpc.py`),
-- `services/can-bridge/internal/can-dbc-gen/*.dbc.go`: kod Go do kodowania i dekodowania ramek, generowany tylko z `can-db/<main_dbc>` (einride `cantool`).
+- `services/internal/candb/gen/*.dbc.go` (pakiet `candbgen`, wspolny dla wszystkich serwisow przez `services/internal/candb`): kod Go do kodowania i dekodowania ramek, generowany tylko z `can-db/<main_dbc>` (einride `cantool`).
 
 Uruchom po każdej zmianie w `proto/` lub w DBC. Bez sklonowanego `can-db` kończy się błędem.
 

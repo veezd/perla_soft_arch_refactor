@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	dbcGen "github.com/Eko-Energia/Perla-main/services/can-bridge/internal/can-dbc-gen"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
+	dbcGen "github.com/Eko-Energia/Perla-main/services/internal/candb/gen"
 
 	canGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1"
 
