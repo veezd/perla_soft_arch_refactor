@@ -475,6 +475,22 @@ if [ "$DEPS_ONLY" = false ]; then
         fi
     fi
 
+    # MQTT integration test of telemetry-uplink: needs the mosquitto binary (a real broker on a free port)
+    if [ "$SKIP_BUILD" = false ] && [ -d "$ROOT_DIR/services" ] && command -v go >/dev/null 2>&1; then
+        if command -v mosquitto >/dev/null 2>&1; then
+            if (cd "$ROOT_DIR/services" && go test -tags integration ./telemetry-uplink/... >/dev/null 2>&1); then
+                check_pass "Go Integration (uplink)" "MQTT test against mosquitto passes"
+            else
+                check_fail "Go Integration (uplink)" "MQTT integration test fails" \
+                    "Run '(cd services && go test -tags integration ./telemetry-uplink/...)' to view failures."
+            fi
+        else
+            check_warn "Go Integration (uplink)" "mosquitto not installed, MQTT integration test skipped" \
+                "Install mosquitto (it is also the broker telemetry-uplink publishes to)."
+            MISSING_PACKAGES+=("mosquitto")
+        fi
+    fi
+
     # Protobuf Breaking Changes Check
     if [ "$SKIP_BREAKING" = false ] && command -v buf >/dev/null 2>&1; then
         GIT_TARGET=".git"

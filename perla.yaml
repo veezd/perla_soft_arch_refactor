@@ -51,8 +51,8 @@ services:
     # Local mosquitto broker that forwards telemetry to pitstop
     mqtt_host: localhost
     mqtt_port: 1883
-    # Topic pitstop subscribes to
-    topic: telemetry/updates
+    # Topic pitstop subscribes to (pitstop telegraf mqtt_consumer)
+    topic: messages
     # How often the collected frames are sent as one batch (Go duration)
     send_interval: 500ms
     # Max batches kept while the broker is unreachable, oldest dropped first
@@ -81,6 +81,13 @@ services:
     window: 4h
     # health-monitor gRPC address
     health_addr: localhost:50053
+
+# Bridge from the local mosquitto to the pitstop broker, installed by scripts/mosquitto.sh
+# (deploy/mosquitto/perla-bridge.conf). Not a service: no @CFG_*@ placeholders.
+mosquitto:
+  # host:port of the pitstop broker (e.g. its Tailscale name), set it in perla.local.yaml;
+  # scripts/mosquitto.sh install refuses to run while it is empty
+  pitstop_addr: ""
 
 # Extra repos cloned into tools/<name>_ext or services/<name>_ext
 external: []

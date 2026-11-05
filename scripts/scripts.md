@@ -18,6 +18,7 @@ Skrypty czytają ustawienia z `perla.yaml` w katalogu głównym:
 | `can.interface` | Interfejs CAN, np. `vcan0` (wirtualny) albo `can0` (prawdziwy adapter) |
 | `can.bitrate` | Bitrate, używany tylko dla prawdziwego adaptera |
 | `external` | Lista zewnętrznych repo (`name`, `kind: tool\|service`, `repo`, `ref`) |
+| `mosquitto.pitstop_addr` | Adres `host:port` brokera pitstopu, używany tylko przez `mosquitto.sh` (puste = `install` odmawia; ustaw w `perla.local.yaml`) |
 | `services.<nazwa>.<klucz>` | Ustawienia serwisu systemd, wstawiane do jego szablonu jako `@CFG_<KLUCZ>@` przy `services.sh install` |
 
 Repo z `external` trafiają do `tools/<name>_ext` albo `services/<name>_ext` i są ignorowane przez gita. Skrypty tylko je klonują, niczego w nich nie budują.
@@ -68,7 +69,7 @@ Diagnostyka. Nic nie zmienia, tylko raportuje PASS, WARN lub FAIL. Sprawdza:
 2. narzędzia (`go`, `buf`, `uv`, `yq`, `ip`, `python3`) i poprawność `perla.yaml`,
 3. `can-utils` i `cantool`,
 4. zawartość monorepo: czy `can-db` jest sklonowane, czy jest `main_dbc`, czy są repo zewnętrzne i wygenerowany kod,
-5. `go mod verify`, `go build`, `go vet`, `go test`, `buf breaking` i `buf lint`.
+5. `go mod verify`, `go build`, `go vet`, `go test`, test integracyjny MQTT telemetry-uplink (`-tags integration`, tylko gdy jest binarka `mosquitto`, inaczej ostrzeżenie), `buf breaking` i `buf lint`.
 
 Opcje:
 - `--deps-only`: tylko punkty 1–3,
@@ -134,6 +135,17 @@ WantedBy=perla.target
 ```
 
  `Restart=always` razem ze `StartLimitIntervalSec=0` sprawia, że systemd podnosi serwis po każdym zakończeniu i nigdy nie przestaje próbować, np. gdy adapter CAN jest odłączony. Sam interfejs CAN konfiguruje systemd-networkd (`can.sh install`), a nie jednostka serwisu.
+
+### `mosquitto.sh <install|status|render>`
+Instaluje konfigurację mostu mosquitto → pitstop, dzięki której dane są kolejkowane przy utracie LTE (szczegóły: `services/telemetry-uplink/README.md`). Szablon `deploy/mosquitto/perla-bridge.conf` jest wypełniany adresem `mosquitto.pitstop_addr` i instalowany jako `/etc/mosquitto/conf.d/perla-bridge.conf` (wymaga sudo).
+
+| Polecenie | Działanie |
+|-----------|-----------|
+| `install` | Zapisuje drop-in i restartuje `mosquitto.service`. Jeśli drop-in już jest i się różni, pokazuje diff i zostawia poprzedni plik jako `perla-bridge.conf.bak`. Jeśli mosquitto nie wstanie, przywraca poprzedni stan |
+| `status` | Porównuje zainstalowany drop-in z wyrenderowanym (diff), sprawdza linię `include_dir` i pokazuje stan `mosquitto.service` |
+| `render` | Wypisuje wyrenderowany drop-in na stdout, niczego nie zmienia i nie wymaga roota |
+
+**Nigdy nie zapisuje** `/etc/mosquitto/mosquitto.conf`, tylko go czyta. Dyrektywy, które `mosquitto.conf` albo inny plik w `conf.d/` już ma (`listener`, `persistence_location`, `max_queued_messages`, `max_queued_bytes`), nie są powtarzane w drop-inie, bo mosquitto nie startuje przy zdublowanym `persistence_location`. Brak linii `include_dir /etc/mosquitto/conf.d` w `mosquitto.conf` jest tylko zgłaszany ostrzeżeniem.
 
 ### `can.sh <up|down|status|install|uninstall> [interfejs]`
 Obsługa interfejsu CAN (domyślnie `can.interface`):

@@ -4,6 +4,8 @@
 #   - every unit template follows the reliability rules (G11)
 #   - services.sh renders units and installs perla.target into temp dirs
 #   - update.sh --ref (checkout of a tag/commit, refusal cases)
+#   - mosquitto.sh render/install/status (bridge drop-in, no-overwrite, diff, rollback) and
+#     the rendered drop-in validated by the real mosquitto binary when it is installed
 #
 # Run: scripts/tests/deploy_test.sh
 # The scripts under test run from a copy of the repo in a temp dir, with fake
@@ -42,6 +44,9 @@ mkdir -p "$FAKEBIN"
 cat >"$FAKEBIN/systemctl" <<'EOF'
 #!/usr/bin/env bash
 echo "systemctl $*" >>"$FAKE_LOG"
+# FAKE_IS_ACTIVE=0 makes "systemctl is-active" fail (service did not come up)
+[ "${1:-}" = is-active ] && [ "${FAKE_IS_ACTIVE:-1}" = 0 ] && exit 3
+exit 0
 EOF
 cat >"$FAKEBIN/sudo" <<'EOF'
 #!/usr/bin/env bash
@@ -134,6 +139,8 @@ if "$SB/scripts/services.sh" install >"$TMP/install.out" 2>&1; then pass "instal
 U="$TMP/units/perla-can-bridge.service"
 check "can-bridge unit installed" test -f "$U"
 check "can-bridge unit: ExecStart rendered" grep -q "^ExecStart=$TMP/bin/perla-can-bridge -i vcan0 -addr localhost:50051 -health-addr localhost:50053 -log-level info\$" "$U"
+TU="$TMP/units/perla-telemetry-uplink.service"
+check "telemetry-uplink unit: publishes to topic messages" grep -q -- '-topic messages \\$' "$TU"
 HU="$TMP/units/perla-health-monitor.service"
 check "health-monitor unit installed" test -f "$HU"
 check "health-monitor unit: ExecStart rendered" grep -q "^ExecStart=$TMP/bin/perla-health-monitor -addr localhost:50053 -critical=can-bridge,vehicle-state -normal=data-logger,telemetry-uplink -periodic=data-archiver=4h -heartbeat-timeout 3s -can-iface vcan0 -data-dir /var/lib/perla -cpu-temp-warn-c 80 -disk-free-warn-pct 10 -min-plausible-year 2026 -log-level info\$" "$HU"
@@ -225,6 +232,150 @@ test "$(git -C "$CAR" rev-parse HEAD)" = "$V2" && pass "--ref with uncommitted c
 git -C "$CAR" checkout -q -- file
 
 check_fails "--ref without a value fails" "$UPD" --ref
+
+# ==============================================================================
+# 4. mosquitto.sh: bridge drop-in for pitstop (render, install, no-overwrite, diff, rollback)
+# ==============================================================================
+echo "== mosquitto.sh =="
+check "perla.yaml: telemetry-uplink topic is messages" test "$(yq '.services["telemetry-uplink"].topic' "$REPO/perla.yaml")" = "messages"
+check "perla.yaml: mosquitto.pitstop_addr key exists" test "$(yq '.mosquitto | has("pitstop_addr")' "$REPO/perla.yaml")" = "true"
+
+MS="$TMP/ms"
+make_sandbox "$MS" || { echo "cannot copy the repo"; exit 1; }
+printf 'mosquitto:\n  pitstop_addr: pitstop.example:1883\n' >"$MS/perla.local.yaml"
+MOSQ="$MS/scripts/mosquitto.sh"
+MDIR="$TMP/etc-mosquitto"
+export PERLA_MOSQUITTO_DIR="$MDIR"
+STOCK_MAIN=$'# stock config\ninclude_dir '"$MDIR"$'/conf.d\n'
+fresh_mosq_dir() {
+    rm -rf "$MDIR"
+    mkdir -p "$MDIR/conf.d"
+    printf '%s' "${1-$STOCK_MAIN}" >"$MDIR/mosquitto.conf"
+}
+
+fresh_mosq_dir
+"$MOSQ" render >"$TMP/dropin.conf" 2>"$TMP/render.err"
+check "render: exits 0 and prints a config" test -s "$TMP/dropin.conf"
+for line in 'address pitstop.example:1883' 'topic messages out 1' 'cleansession false' \
+    'max_queued_messages 2000' 'max_queued_bytes 200000000' 'persistence true' \
+    'autosave_interval 60' 'persistence_location /var/lib/mosquitto/' 'listener 1883 127.0.0.1'; do
+    check "render: has '$line'" grep -qx "$line" "$TMP/dropin.conf"
+done
+check_fails "render: no placeholder left" grep -q '@[A-Z_]*@' "$TMP/dropin.conf"
+check_fails "render: no #@unless marker left" grep -q '^#@unless' "$TMP/dropin.conf"
+
+# pitstop_addr unset or malformed: refuse
+printf 'mosquitto:\n  pitstop_addr: ""\n' >"$MS/perla.local.yaml"
+check_fails "render: empty pitstop_addr is refused" "$MOSQ" render
+printf 'mosquitto:\n  pitstop_addr: no-port\n' >"$MS/perla.local.yaml"
+check_fails "render: pitstop_addr without port is refused" "$MOSQ" render
+printf 'mosquitto:\n  pitstop_addr: pitstop.example:1883\n' >"$MS/perla.local.yaml"
+
+# directives already defined by the main config are not repeated (duplicate persistence_location is fatal)
+fresh_mosq_dir $'persistence true\npersistence_location /var/lib/mosquitto/\nlistener 1883 127.0.0.1\nmax_queued_messages 5000\ninclude_dir '"$MDIR"$'/conf.d\n'
+"$MOSQ" render >"$TMP/dropin2.conf" 2>/dev/null
+check_fails "render: listener not repeated when the main config has one" grep -qE '^(listener|allow_anonymous) ' "$TMP/dropin2.conf"
+check_fails "render: persistence_location not repeated" grep -qE '^(persistence|persistence_location|autosave_interval) ' "$TMP/dropin2.conf"
+check_fails "render: max_queued_messages not repeated" grep -qE '^max_queued_messages ' "$TMP/dropin2.conf"
+check "render: bridge and max_queued_bytes still there" grep -qx 'max_queued_bytes 200000000' "$TMP/dropin2.conf"
+check "render: bridge connection still there" grep -qx 'topic messages out 1' "$TMP/dropin2.conf"
+
+# --- the real mosquitto accepts the rendered drop-in (paths redirected into the temp dir) ---
+if command -v mosquitto >/dev/null 2>&1 && mosquitto -h 2>&1 | grep -q -- '--test-config'; then
+    MPORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+    PDIR="$TMP/mosq-persist"
+    mkdir -p "$PDIR"
+    redirect() { sed -e "s|/var/lib/mosquitto/|$PDIR/|" -e "s|^listener 1883 |listener $MPORT |" -e 's|^address .*|address 127.0.0.1:9|'; }
+
+    redirect <"$TMP/dropin.conf" >"$TMP/real.conf"
+    check "mosquitto --test-config accepts the rendered drop-in" mosquitto -c "$TMP/real.conf" --test-config
+
+    # starts, listens on the local listener, keeps running while the pitstop is unreachable
+    printf 'log_dest stderr\n' | cat - "$TMP/real.conf" >"$TMP/run.conf"
+    mosquitto -c "$TMP/run.conf" >"$TMP/mosquitto.out" 2>&1 &
+    MPID=$!
+    up=false
+    for _ in $(seq 50); do
+        if (exec 3<>"/dev/tcp/127.0.0.1/$MPORT") 2>/dev/null; then up=true; break; fi
+        sleep 0.1
+    done
+    sleep 0.5
+    if $up && kill -0 "$MPID" 2>/dev/null; then pass "mosquitto runs with the rendered drop-in and listens"; else fail "mosquitto runs with the rendered drop-in and listens" "$(tail -3 "$TMP/mosquitto.out")"; fi
+    kill "$MPID" 2>/dev/null; wait "$MPID" 2>/dev/null
+
+    # a drop-in rendered next to a main config that has persistence_location is valid
+    printf 'persistence true\npersistence_location %s/\nlistener %s 127.0.0.1\nallow_anonymous true\n' "$PDIR" "$MPORT" >"$TMP/main.conf"
+    redirect <"$TMP/dropin2.conf" | cat "$TMP/main.conf" - >"$TMP/combined.conf"
+    check "mosquitto accepts main config + drop-in with skipped duplicates" mosquitto -c "$TMP/combined.conf" --test-config
+    # controls: the checks above are able to fail
+    redirect <"$TMP/dropin.conf" | cat "$TMP/main.conf" - >"$TMP/naive.conf"
+    check_fails "control: without skipping, mosquitto rejects the duplicates" mosquitto -c "$TMP/naive.conf" --test-config
+    { cat "$TMP/real.conf"; echo 'not_a_mosquitto_directive 1'; } >"$TMP/bogus.conf"
+    check_fails "control: mosquitto rejects an unknown directive" mosquitto -c "$TMP/bogus.conf" --test-config
+else
+    echo "  SKIP real mosquitto validation (binary or --test-config not available)"
+fi
+
+# --- install ---
+fresh_mosq_dir
+MAIN_SUM="$(sha256sum "$MDIR/mosquitto.conf")"
+: >"$FAKE_LOG"
+if "$MOSQ" install >"$TMP/minstall.out" 2>&1; then pass "install exits 0"; else fail "install exits 0" "$(tail -5 "$TMP/minstall.out")"; fi
+DROPIN="$MDIR/conf.d/perla-bridge.conf"
+check "install: drop-in written" grep -qx 'address pitstop.example:1883' "$DROPIN"
+test "$(stat -c %a "$DROPIN")" = 644 && pass "install: drop-in mode 0644" || fail "install: drop-in mode 0644"
+test "$(sha256sum "$MDIR/mosquitto.conf")" = "$MAIN_SUM" && pass "install: mosquitto.conf is not touched" || fail "install: mosquitto.conf is not touched"
+check "install: mosquitto restarted" grep -q '^systemctl restart mosquitto.service' "$FAKE_LOG"
+check_fails "install: no diff, no .bak on a first install" test -e "$DROPIN.bak"
+
+: >"$FAKE_LOG"
+"$MOSQ" install >"$TMP/minstall2.out" 2>&1
+check "install again: reported up to date" grep -q 'up to date' "$TMP/minstall2.out"
+check_fails "install again: no .bak" test -e "$DROPIN.bak"
+
+# an existing drop-in that differs: diff shown, old file kept, new one installed
+printf '# hand edited\naddress old.example:1883\n' >"$DROPIN"
+"$MOSQ" install >"$TMP/minstall3.out" 2>&1
+check "install over a changed drop-in: shows the old line" grep -q '^-address old.example:1883' "$TMP/minstall3.out"
+check "install over a changed drop-in: shows the new line" grep -q '^+address pitstop.example:1883' "$TMP/minstall3.out"
+check "install over a changed drop-in: old file kept as .bak" grep -qx 'address old.example:1883' "$DROPIN.bak"
+check "install over a changed drop-in: new file installed" grep -qx 'address pitstop.example:1883' "$DROPIN"
+
+# main config without include_dir: warning, and still never written
+fresh_mosq_dir $'# no include here\n'
+MAIN_SUM="$(sha256sum "$MDIR/mosquitto.conf")"
+"$MOSQ" install >"$TMP/minstall4.out" 2>&1
+check "install: warns when mosquitto.conf has no include_dir" grep -q "no 'include_dir $MDIR/conf.d'" "$TMP/minstall4.out"
+test "$(sha256sum "$MDIR/mosquitto.conf")" = "$MAIN_SUM" && pass "install: mosquitto.conf untouched without include_dir" || fail "install: mosquitto.conf untouched without include_dir"
+
+# a missing mosquitto.conf is never created
+rm -rf "$MDIR"
+"$MOSQ" install >/dev/null 2>&1
+check_fails "install: mosquitto.conf is never created" test -e "$MDIR/mosquitto.conf"
+
+# mosquitto does not start with the new config: the previous drop-in comes back
+fresh_mosq_dir
+printf '# previous\naddress old.example:1883\n' >"$MDIR/conf.d/perla-bridge.conf"
+FAKE_IS_ACTIVE=0 "$MOSQ" install >"$TMP/minstall5.out" 2>&1
+rc=$?
+[ "$rc" -ne 0 ] && pass "install: failing restart exits non-zero" || fail "install: failing restart exits non-zero"
+check "install: failing restart restores the previous drop-in" grep -qx 'address old.example:1883' "$DROPIN"
+fresh_mosq_dir
+FAKE_IS_ACTIVE=0 "$MOSQ" install >/dev/null 2>&1
+check_fails "install: failing first install removes the drop-in" test -e "$DROPIN"
+
+# status: diff when it differs, exit 0
+fresh_mosq_dir
+"$MOSQ" install >/dev/null 2>&1
+"$MOSQ" status >"$TMP/mstatus.out" 2>&1 && pass "status exits 0" || fail "status exits 0"
+check "status: matching drop-in reported" grep -q 'matches the rendered config' "$TMP/mstatus.out"
+printf '# edited\n' >>"$DROPIN"
+"$MOSQ" status >"$TMP/mstatus2.out" 2>&1
+check "status: shows a diff for a changed drop-in" grep -q '^-# edited' "$TMP/mstatus2.out"
+rm -f "$DROPIN"
+"$MOSQ" status >"$TMP/mstatus3.out" 2>&1
+check "status: reports a missing drop-in" grep -q 'is not installed' "$TMP/mstatus3.out"
+unset PERLA_MOSQUITTO_DIR
 
 echo
 echo "deploy tests: $PASS passed, $FAIL failed"

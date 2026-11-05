@@ -50,20 +50,37 @@ type config struct {
 	bufferBatches int
 }
 
-func main() {
-	var cfg config
-	flag.StringVar(&cfg.addr, "addr", "localhost:50051", "can-bridge gRPC address")
-	flag.StringVar(&cfg.healthAddr, "health-addr", status.DefaultAddr, "health-monitor gRPC address")
-	flag.StringVar(&cfg.mqttHost, "mqtt-host", "localhost", "MQTT broker host")
-	flag.IntVar(&cfg.mqttPort, "mqtt-port", 1883, "MQTT broker port")
-	flag.StringVar(&cfg.clientID, "client-id", "perla-telemetry-uplink", "MQTT client ID")
-	flag.StringVar(&cfg.topic, "topic", "telemetry/updates", "MQTT topic the batches are published on")
-	flag.DurationVar(&cfg.sendInterval, "send-interval", 500*time.Millisecond, "how often received frames are sent as one batch")
-	flag.IntVar(&cfg.bufferBatches, "buffer-batches", 60, "max batches kept while the broker is unreachable, oldest dropped first")
-	logLevel := flag.String("log-level", "info", "debug|info|warn|error")
-	flag.Parse()
+// defaultTopic to temat, z ktorego subskrybuje telegraf w pitstopie (ADR 0004).
+const defaultTopic = "messages"
 
-	if err := logging.Setup(*logLevel); err != nil {
+// parseFlags czyta flagi z args (bez nazwy programu), zwraca konfiguracje i poziom logow.
+func parseFlags(args []string) (config, string, error) {
+	var cfg config
+	fs := flag.NewFlagSet("telemetry-uplink", flag.ContinueOnError)
+	fs.StringVar(&cfg.addr, "addr", "localhost:50051", "can-bridge gRPC address")
+	fs.StringVar(&cfg.healthAddr, "health-addr", status.DefaultAddr, "health-monitor gRPC address")
+	fs.StringVar(&cfg.mqttHost, "mqtt-host", "localhost", "MQTT broker host")
+	fs.IntVar(&cfg.mqttPort, "mqtt-port", 1883, "MQTT broker port")
+	fs.StringVar(&cfg.clientID, "client-id", "perla-telemetry-uplink", "MQTT client ID")
+	fs.StringVar(&cfg.topic, "topic", defaultTopic, "MQTT topic the batches are published on")
+	fs.DurationVar(&cfg.sendInterval, "send-interval", 500*time.Millisecond, "how often received frames are sent as one batch")
+	fs.IntVar(&cfg.bufferBatches, "buffer-batches", 60, "max batches kept while the broker is unreachable, oldest dropped first")
+	logLevel := fs.String("log-level", "info", "debug|info|warn|error")
+	err := fs.Parse(args)
+	return cfg, *logLevel, err
+}
+
+func main() {
+	cfg, logLevel, err := parseFlags(os.Args[1:])
+	if err != nil {
+		// FlagSet juz wypisal blad i uzycie; -h konczy sie kodem 0 jak w pakiecie flag
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		os.Exit(2)
+	}
+
+	if err := logging.Setup(logLevel); err != nil {
 		slog.Error("invalid -log-level", "err", err)
 		os.Exit(2)
 	}
