@@ -89,7 +89,7 @@ Generuje kod, który **nigdy nie jest commitowany**:
 Uruchom po każdej zmianie w `proto/` lub w DBC. Bez sklonowanego `can-db` kończy się błędem.
 
 ### `build.sh [nazwa…]`
-Kompiluje serwisy Go do `build/<nazwa>`. Bez argumentów buduje każdy `services/<nazwa>/` z pakietem `main`, z pominięciem `*_ext` i `grpc-gen`. Wymaga wcześniej uruchomionego `generate.sh`.
+Kompiluje serwisy Go do `build/<nazwa>`. Bez argumentów buduje każdy `services/<nazwa>/` z pakietem `main`, z pominięciem `*_ext` i `grpc-gen`. Wymaga wcześniej uruchomionego `generate.sh`. Wstrzykuje wersję z `git describe --always --dirty` do `perlakit/status.BuildVersion` (flaga `-ldflags -X`), poza gitem wersja to `dev`.
 
 ### `services.sh <polecenie> [nazwa…]`
 Zarządza serwisami jako jednostkami systemd (wymaga sudo). Serwis to `services/<nazwa>/` z szablonem `services/<nazwa>/<nazwa>.service`. Jeśli obok jest też `services/<nazwa>/<nazwa>.timer`, instalowany jest jako `perla-<nazwa>.timer` i to timer jest włączany zamiast serwisu (np. `data-archiver`); `restart` restartuje wtedy timer, a nie samo zadanie.

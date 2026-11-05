@@ -64,9 +64,9 @@ Model it on `services/can-bridge/server/broker.go` (cache and delivery under one
 so a cached value always precedes a newer live one of the same key).
 
 ## Steps
-- [ ] Proto change; `scripts/generate.sh`; `buf breaking` passes.
-- [ ] Tests (tables) → fail → implement `status` (against a `bufconn` fake HealthService) and `grpcserve`.
-- [ ] Commit `feat(perlakit): health reporter and streaming broker`.
+- [x] Proto change; `scripts/generate.sh`; `buf breaking` passes.
+- [x] Tests (tables) → fail → implement `status` (against a `bufconn` fake HealthService) and `grpcserve`.
+- [x] Commit `feat(perlakit): health reporter and streaming broker`.
 
 ## Test cases — `status`
 

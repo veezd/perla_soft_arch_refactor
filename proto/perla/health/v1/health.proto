@@ -4,8 +4,23 @@ package health.v1;
 
 import "common/v1/common.proto";
 
+service HealthService {
+  // Klient (perlakit/status) wysyla 1 wiadomosc na sekunde oraz przy zmianie stanu.
+  // Zakonczenie strumienia lub 3 s ciszy oznacza OFFLINE.
+  // buf:lint:ignore RPC_REQUEST_STANDARD_NAME
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc Report(stream ServiceHealth) returns (ReportAck);
+  // Najnowszy SystemHealth zaraz po polaczeniu, potem przy zmianie i raz na sekunde.
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc Watch(WatchRequest) returns (stream SystemHealth);
+}
+
+message ReportAck {}
+
+message WatchRequest {}
+
 message ServiceHealth {
-  common.v1.Header header = 1;
+  common.v1.Header header = 1; // wypelnia reporter: service, published_*
   string service = 2;
   string version = 3;
   HealthState state = 4;
@@ -13,7 +28,7 @@ message ServiceHealth {
   uint32 uptime_s = 6;
   map<string, uint64> counters = 7;
   map<string, double> gauges = 8;
-} // topic svc/{service}/health
+}
 
 enum HealthState {
   HEALTH_STATE_UNSPECIFIED = 0;
@@ -38,13 +53,14 @@ message SystemHealth {
   uint32 can_restarts = 10;
   bool clock_plausible = 11;
   repeated Warning warnings = 12;
-} // topic system/health
+}
 
 message ServiceSummary {
   string service = 1;
   HealthState state = 2;
   string reason = 3;
   uint64 last_seen_age_ms = 4;
+  uint64 last_run_age_s = 5; // zadania okresowe: czas od ostatniego udanego przebiegu
 }
 
 enum CanBusState {
@@ -56,8 +72,16 @@ enum CanBusState {
   CAN_BUS_STATE_IFACE_DOWN = 5;
 }
 
+enum WarningSeverity {
+  WARNING_SEVERITY_UNSPECIFIED = 0;
+  WARNING_SEVERITY_INFO = 1;
+  WARNING_SEVERITY_DEGRADED = 2;
+  WARNING_SEVERITY_FAILED = 3;
+}
+
 message Warning {
   uint32 code = 1;
   string text = 2;
-  string severity = 3; // to mozna kiedys zmienic na enuma
+  string severity = 3 [deprecated = true]; // zastapione przez severity_level
+  WarningSeverity severity_level = 4;
 }
