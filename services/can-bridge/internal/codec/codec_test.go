@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	dbcGen "github.com/Eko-Energia/Perla-main/services/can-bridge/internal/can-dbc-gen"
 	canGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1"
+	dbcGen "github.com/Eko-Energia/Perla-main/services/internal/candb/gen"
 
 	"go.einride.tech/can"
 	"go.einride.tech/can/pkg/descriptor"

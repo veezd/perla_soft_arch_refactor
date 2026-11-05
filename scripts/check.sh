@@ -429,10 +429,10 @@ if [ "$DEPS_ONLY" = false ]; then
             check_fail "Generated $GEN_DIR" "Missing or empty" "Run scripts/generate.sh"
         fi
     done
-    if ls "$ROOT_DIR"/services/can-bridge/internal/can-dbc-gen/*.dbc.go >/dev/null 2>&1; then
-        check_pass "Generated DBC bindings" "services/can-bridge/internal/can-dbc-gen"
+    if ls "$ROOT_DIR"/services/internal/candb/gen/*.dbc.go >/dev/null 2>&1; then
+        check_pass "Generated DBC bindings" "services/internal/candb/gen"
     else
-        check_fail "Generated DBC bindings" "No *.dbc.go in services/can-bridge/internal/can-dbc-gen" \
+        check_fail "Generated DBC bindings" "No *.dbc.go in services/internal/candb/gen" \
             "Run scripts/generate.sh"
     fi
 

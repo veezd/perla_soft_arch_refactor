@@ -1,12 +1,12 @@
-# package CANDBcan
+# package candbgen
 
 ```go
-import candb "can-bridge/generated"
+import candbgen "github.com/Eko-Energia/Perla-main/services/internal/candb/gen"
 ```
 
-Pakiet CANDBcan koduje i dekoduje wiadomości CAN zdefiniowane w [can-db/CAN_DB.dbc](../../can-db/CAN_DB.dbc).
+Pakiet candbgen koduje i dekoduje wiadomości CAN zdefiniowane w [can-db/CAN_DB.dbc](../../../can-db/CAN_DB.dbc).
 
-Plik [generated/CAN_DB.dbc.go](generated/CAN_DB.dbc.go) generuje `cantool` z biblioteki [go.einride.tech/can](https://pkg.go.dev/go.einride.tech/can@v0.17.0) v0.17.0. Nie edytuj go ręcznie: po zmianie DBC uruchom [scripts/generate.sh](../../scripts/generate.sh).
+Plik [gen/CAN_DB.dbc.go](gen/CAN_DB.dbc.go) generuje `cantool` z biblioteki [go.einride.tech/can](https://pkg.go.dev/go.einride.tech/can@v0.17.0) v0.17.0. Nie edytuj go ręcznie: po zmianie DBC uruchom [scripts/generate.sh](../../../scripts/generate.sh).
 
 ## Overview
 
@@ -55,21 +55,21 @@ Każdy `*Msg` implementuje `can.FrameMarshaler`, `can.FrameUnmarshaler`, `can.Me
 
 ```go
 // Kodowanie: wiadomość → ramka
-frame := candb.NewPedals_JTSN_WORKS().
+frame := candbgen.NewPedals_JTSN_WORKS().
 	SetAccelPedal(42).
 	SetSteering(-12.3).
 	Frame()
 fmt.Println(frame)
 
 // Dekodowanie, gdy typ jest znany
-var p candb.Pedals_JTSN_WORKS
+var p candbgen.Pedals_JTSN_WORKS
 if err := p.UnmarshalFrame(frame); err != nil {
 	panic(err)
 }
 fmt.Println(p.AccelPedal(), p.Steering())
 
 // Dekodowanie dowolnej ramki z busa
-m, err := candb.Messages().UnmarshalFrame(frame)
+m, err := candbgen.Messages().UnmarshalFrame(frame)
 if err != nil {
 	panic(err)
 }
@@ -96,8 +96,8 @@ func logAny(m generated.Message) {
 }
 
 // ...
-logAny(candb.NewDashboard_Control())
-logAny(candb.NewSafeState_Activ())
+logAny(candbgen.NewDashboard_Control())
+logAny(candbgen.NewSafeState_Activ())
 ```
 
 Output:
@@ -122,7 +122,7 @@ defer conn.Close()
 
 // Nadawanie: każdy *Msg jest can.Message
 tx := socketcan.NewTransmitter(conn)
-msg := candb.NewDashboard_Control().SetPRND(candb.Dashboard_Control_PRND_D)
+msg := candbgen.NewDashboard_Control().SetPRND(candbgen.Dashboard_Control_PRND_D)
 if err := tx.TransmitMessage(ctx, msg); err != nil {
 	log.Fatal(err)
 }
@@ -144,7 +144,7 @@ go func() { log.Println(http.ListenAndServe(":8080", nil)) }()
 // Odbiór
 rx := socketcan.NewReceiver(conn)
 for rx.Receive() {
-	m, err := candb.Messages().UnmarshalFrame(rx.Frame())
+	m, err := candbgen.Messages().UnmarshalFrame(rx.Frame())
 	if err != nil {
 		continue // ramka spoza DBC albo z innym DLC
 	}
@@ -153,9 +153,9 @@ for rx.Receive() {
 	mu.Unlock()
 
 	switch m := m.(type) {
-	case *candb.Pedals_JTSN_WORKS:
+	case *candbgen.Pedals_JTSN_WORKS:
 		log.Printf("gaz: %.0f%%, skręt: %.1f mm", m.AccelPedal(), m.Steering())
-	case *candb.BMSMaster_MasterVoltCurrTemp:
+	case *candbgen.BMSMaster_MasterVoltCurrTemp:
 		log.Printf("pakiet: %.2f V", m.BMSMaster_MasterBatteryVoltage())
 	default:
 		log.Println(m.Descriptor().Name, m)
@@ -243,7 +243,7 @@ Messages zwraca deskryptory wszystkich 117 wiadomości z DBC. Dane są wkompilow
 <summary>Example</summary>
 
 ```go
-md := candb.Messages().Pedals_JTSN_WORKS
+md := candbgen.Messages().Pedals_JTSN_WORKS
 fmt.Println(md.Name, md.ID, md.Length, md.CycleTime)
 ```
 
@@ -267,7 +267,7 @@ Nodes zwraca deskryptory 26 węzłów z sekcji `BU_`.
 <summary>Example</summary>
 
 ```go
-fmt.Println(candb.Nodes().Pedals.Name)
+fmt.Println(candbgen.Nodes().Pedals.Name)
 ```
 
 Output:
@@ -304,11 +304,11 @@ Database zwraca całą bazę DBC jako [descriptor.Database](https://pkg.go.dev/g
 <summary>Example</summary>
 
 ```go
-db := candb.Messages().Database()
+db := candbgen.Messages().Database()
 fmt.Println(db.Name(), len(db.Messages), len(db.Nodes))
 
 sig, _ := db.Signal(0x41, "Steering")
-frame := candb.NewPedals_JTSN_WORKS().SetSteering(-12.3).Frame()
+frame := candbgen.NewPedals_JTSN_WORKS().SetSteering(-12.3).Frame()
 fmt.Println(sig.Name, sig.UnmarshalPhysical(frame.Data), sig.Unit)
 ```
 
@@ -336,20 +336,20 @@ Każde wywołanie alokuje nową strukturę, więc zwrócony wskaźnik można bez
 
 ```go
 frames := []can.Frame{
-	candb.NewDashboard_Control().SetPRND(candb.Dashboard_Control_PRND_D).Frame(),
-	candb.NewPedals_JTSN_WORKS().SetAccelPedal(42).Frame(),
+	candbgen.NewDashboard_Control().SetPRND(candbgen.Dashboard_Control_PRND_D).Frame(),
+	candbgen.NewPedals_JTSN_WORKS().SetAccelPedal(42).Frame(),
 	{ID: 0x7FF, Length: 1},
 }
 for _, f := range frames {
-	m, err := candb.Messages().UnmarshalFrame(f)
+	m, err := candbgen.Messages().UnmarshalFrame(f)
 	if err != nil {
 		fmt.Println("błąd:", err)
 		continue
 	}
 	switch m := m.(type) {
-	case *candb.Pedals_JTSN_WORKS:
+	case *candbgen.Pedals_JTSN_WORKS:
 		fmt.Println("gaz:", m.AccelPedal())
-	case *candb.Dashboard_Control:
+	case *candbgen.Dashboard_Control:
 		fmt.Println("bieg:", m.PRND())
 	}
 }
@@ -389,7 +389,7 @@ NewMsg zwraca wiadomość z wyzerowanymi surowymi wartościami sygnałów. Warto
 <summary>Example</summary>
 
 ```go
-fmt.Println(candb.NewDashboard_Control())
+fmt.Println(candbgen.NewDashboard_Control())
 ```
 
 Output:
@@ -412,8 +412,8 @@ CopyFrom kopiuje wszystkie sygnały z `o` do `m` i zwraca `m`. Kopiuje przez `o.
 <summary>Example</summary>
 
 ```go
-live := candb.NewPedals_JTSN_WORKS().SetAccelPedal(42)
-snapshot := candb.NewPedals_JTSN_WORKS().CopyFrom(live)
+live := candbgen.NewPedals_JTSN_WORKS().SetAccelPedal(42)
+snapshot := candbgen.NewPedals_JTSN_WORKS().CopyFrom(live)
 live.SetAccelPedal(0)
 fmt.Println(snapshot.AccelPedal(), live.AccelPedal())
 ```
@@ -438,7 +438,7 @@ Descriptor zwraca metadane wiadomości z DBC: nazwę, ID, DLC, nadawcę (`"Vecto
 <summary>Example</summary>
 
 ```go
-d := candb.NewPedals_JTSN_WORKS().Descriptor()
+d := candbgen.NewPedals_JTSN_WORKS().Descriptor()
 fmt.Println(d.Name, d.ID, d.Length, d.SenderNode, d.CycleTime)
 ```
 
@@ -462,9 +462,9 @@ Frame koduje wiadomość do ramki CAN: ustawia `ID`, `IsExtended` i `Length` wed
 <summary>Example</summary>
 
 ```go
-f := candb.NewCharger1_STATIC_OUT().SetCharger1OutputVoltage(400).Frame()
+f := candbgen.NewCharger1_STATIC_OUT().SetCharger1OutputVoltage(400).Frame()
 fmt.Printf("%#x %v %d\n", f.ID, f.IsExtended, f.Length)
-fmt.Println(candb.NewPedals_END().Frame())
+fmt.Println(candbgen.NewPedals_END().Frame())
 ```
 
 Output:
@@ -504,7 +504,7 @@ Reset zeruje surowe wartości wszystkich sygnałów (`0` lub `false`), co pozwal
 <summary>Example</summary>
 
 ```go
-d := candb.NewDashboard_Control().SetPRND(candb.Dashboard_Control_PRND_D)
+d := candbgen.NewDashboard_Control().SetPRND(candbgen.Dashboard_Control_PRND_D)
 d.Reset()
 fmt.Println(d.PRND())
 ```
@@ -540,7 +540,7 @@ Dla sygnału fizycznego wynik `(v - offset) / scale` jest obcinany, a nie zaokr�
 <summary>Example (Chaining)</summary>
 
 ```go
-msg := candb.NewSafeState_NODE().
+msg := candbgen.NewSafeState_NODE().
 	SetErrorCode(0x1234).
 	SetNode_Execution_Halted(true)
 fmt.Println(msg)
@@ -558,14 +558,14 @@ Output:
 <summary>Example (Physical)</summary>
 
 ```go
-a := candb.NewSafeState_AccVal()
+a := candbgen.NewSafeState_AccVal()
 for _, v := range []float64{10, 20, -1, 0.15} {
 	a.SetAccVal_TrueVal(v)
 	fmt.Println(v, "→", a.RawAccVal_TrueVal(), a.AccVal_TrueVal())
 }
 
 // Zaokrąglanie zamiast obcinania:
-sig := candb.Messages().SafeState_AccVal.AccVal_TrueVal
+sig := candbgen.Messages().SafeState_AccVal.AccVal_TrueVal
 a.SetRawAccVal_TrueVal(uint8(math.Round((0.15 - sig.Offset) / sig.Scale)))
 fmt.Println(a.RawAccVal_TrueVal())
 ```
@@ -595,10 +595,10 @@ Signal zwraca wartość sygnału. Dla sygnału fizycznego jest to `raw × scale 
 <summary>Example</summary>
 
 ```go
-p := candb.NewPedals_JTSN_WORKS().SetSteering(-12.3)
+p := candbgen.NewPedals_JTSN_WORKS().SetSteering(-12.3)
 fmt.Println(p.Steering(), p.RawSteering())
 
-a := candb.NewSafeState_AccVal().SetRawAccVal_TrueVal(250) // poza [0, 12] g
+a := candbgen.NewSafeState_AccVal().SetRawAccVal_TrueVal(250) // poza [0, 12] g
 fmt.Println(a.AccVal_TrueVal(), a.RawAccVal_TrueVal())
 ```
 
@@ -623,7 +623,7 @@ String zwraca czytelną postać wiadomości: nazwy sygnałów, wartości fizyczn
 <summary>Example</summary>
 
 ```go
-fmt.Println(candb.NewPedals_JTSN_WORKS().SetAccelPedal(42).SetSteering(-12.3))
+fmt.Println(candbgen.NewPedals_JTSN_WORKS().SetAccelPedal(42).SetSteering(-12.3))
 ```
 
 Output:
@@ -646,9 +646,9 @@ UnmarshalFrame dekoduje ramkę do `m`. Zwraca błąd i pozostawia `m` bez zmian,
 <summary>Example</summary>
 
 ```go
-var p candb.Pedals_JTSN_WORKS
+var p candbgen.Pedals_JTSN_WORKS
 bad := []can.Frame{
-	candb.NewDashboard_Control().Frame(),
+	candbgen.NewDashboard_Control().Frame(),
 	{ID: 0x41, Length: 3},
 	{ID: 0x41, Length: 5, IsRemote: true},
 	{ID: 0x41, Length: 5, IsExtended: true},
@@ -684,7 +684,7 @@ MsgDescriptor opisuje wiadomość i jej sygnały i jest dostępny jako `Messages
 <summary>Example</summary>
 
 ```go
-st := candb.Messages().Pedals_JTSN_WORKS.Steering
+st := candbgen.Messages().Pedals_JTSN_WORKS.Steering
 fmt.Println(st.Start, st.Length, st.IsSigned, st.IsBigEndian)
 fmt.Println(st.Scale, st.Offset, st.Min, st.Max, st.Unit)
 ```
@@ -715,12 +715,12 @@ MsgReader daje dostęp tylko do odczytu. Używaj go w parametrach funkcji, któr
 <summary>Example</summary>
 
 ```go
-func pedalSum(r candb.Pedals_JTSN_WORKSReader) float64 {
+func pedalSum(r candbgen.Pedals_JTSN_WORKSReader) float64 {
 	return r.BrakesLinear() + r.AccelPedal()
 }
 
 // ...
-fmt.Println(pedalSum(candb.NewPedals_JTSN_WORKS().SetAccelPedal(30).SetBrakesLinear(5)))
+fmt.Println(pedalSum(candbgen.NewPedals_JTSN_WORKS().SetAccelPedal(30).SetBrakesLinear(5)))
 ```
 
 Output:
@@ -748,13 +748,13 @@ MsgWriter daje dostęp tylko do zapisu. Settery zwracają konkretny typ `*Msg`, 
 <summary>Example</summary>
 
 ```go
-func setGear(w candb.Dashboard_ControlWriter, g candb.Dashboard_Control_PRND) {
+func setGear(w candbgen.Dashboard_ControlWriter, g candbgen.Dashboard_Control_PRND) {
 	w.SetPRND(g)
 }
 
 // ...
-d := candb.NewDashboard_Control()
-setGear(d, candb.Dashboard_Control_PRND_R)
+d := candbgen.NewDashboard_Control()
+setGear(d, candbgen.Dashboard_Control_PRND_R)
 fmt.Println(d.PRND())
 ```
 
@@ -785,15 +785,15 @@ Gdy sygnał z tabelą jest jednocześnie fizyczny (`CoolingCabinManual.FanManual
 <summary>Example</summary>
 
 ```go
-d := candb.NewDashboard_Control().SetPRND(candb.Dashboard_Control_PRND_D)
+d := candbgen.NewDashboard_Control().SetPRND(candbgen.Dashboard_Control_PRND_D)
 switch d.PRND() {
-case candb.Dashboard_Control_PRND_D:
+case candbgen.Dashboard_Control_PRND_D:
 	fmt.Println("jazda do przodu")
-case candb.Dashboard_Control_PRND_R:
+case candbgen.Dashboard_Control_PRND_R:
 	fmt.Println("wsteczny")
 }
 fmt.Println(d.PRND(), uint8(d.PRND()))
-fmt.Println(candb.Dashboard_Control_PRND(9))
+fmt.Println(candbgen.Dashboard_Control_PRND(9))
 fmt.Println(d.SetPRND(9).PRND())
 ```
 
@@ -812,7 +812,7 @@ D
 <summary>Example (Bool)</summary>
 
 ```go
-l := candb.NewLightsFR_Status().Setheadlights(candb.LightsFR_Status_headlights_On)
+l := candbgen.NewLightsFR_Status().Setheadlights(candbgen.LightsFR_Status_headlights_On)
 fmt.Println(l.Headlights(), bool(l.Headlights()))
 ```
 
@@ -828,11 +828,11 @@ On true
 <summary>Example (Physical)</summary>
 
 ```go
-c := candb.NewCoolingCabinManual().SetRawFanManual(candb.CoolingCabinManual_FanManual_HALF)
+c := candbgen.NewCoolingCabinManual().SetRawFanManual(candbgen.CoolingCabinManual_FanManual_HALF)
 fmt.Println(c.FanManual(), c.RawFanManual())
 c.SetFanManual(55)
 fmt.Println(c.FanManual(), c.RawFanManual())
-fmt.Println(candb.CoolingCabinManual_FanManual_MOREHALF)
+fmt.Println(candbgen.CoolingCabinManual_FanManual_MOREHALF)
 ```
 
 Output:
@@ -873,7 +873,7 @@ NodesDescriptor zawiera węzły z sekcji `BU_` jako [descriptor.Node](https://pk
   <summary>Example</summary>
 
   ```go
-  d := candb.NewDashboard_Control().SetRawAbsolute_Encoder(1000)
+  d := candbgen.NewDashboard_Control().SetRawAbsolute_Encoder(1000)
   fmt.Println(d.Absolute_Encoder(), d.RawAbsolute_Encoder())
   ```
 

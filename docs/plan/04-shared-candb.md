@@ -28,9 +28,9 @@ func ValueTable(message, signal string) map[int64]string // VAL_ entries, nil if
 ```
 
 ## Steps
-- [ ] Tests (table) against the real generated DBC (skip with a clear message if `can-db/` is not cloned — but `check.sh` already requires it).
-- [ ] Implement; regenerate; build all.
-- [ ] Commit `refactor(candb): shared generated DBC package with name lookup`.
+- [x] Tests (table) against the real generated DBC (skip with a clear message if `can-db/` is not cloned — but `check.sh` already requires it).
+- [x] Implement; regenerate; build all.
+- [x] Commit `refactor(candb): shared generated DBC package with name lookup`.
 
 ## Test cases (against `can-db/CAN_DB.dbc`)
 
