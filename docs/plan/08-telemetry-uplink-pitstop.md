@@ -32,4 +32,4 @@ is a change in the `telemetry-setup` repo, owned by the pitstop team.
 
 ## Steps
 - [x] Tests → fail → implement; README; mosquitto script.
-- [ ] Commit `feat(telemetry-uplink): publish to messages; versioned mosquitto bridge config`.
+- [x] Commit `feat(telemetry-uplink): publish to messages; versioned mosquitto bridge config`.
