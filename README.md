@@ -14,6 +14,57 @@ Monorepo for Perla vehicle software. Settings for the repo scripts live in
 | `tools/` | Tools for manual testing and analysis | yes |
 | `services/*_ext/`, `tools/*_ext/` | External repos listed under `external` in `perla.yaml` | no |
 
+## Requirements
+
+The project targets Linux due to its dependency on the SocketCAN kernel subsystem. Run `scripts/check.sh` to verify your environment against these requirements.
+
+### Prerequisites (Runtime & Tools)
+
+| Tool / Runtime | Required Version | Purpose / Used By |
+|----------------|------------------|-------------------|
+| **Linux Kernel** | Kernel with `CONFIG_CAN` | SocketCAN (`PF_CAN`) subsystem; `vcan` kernel module required for virtual CAN simulation |
+| **Go** | `>= 1.27.1` | Building and running services (pinned in `services/go.mod`) |
+| **Python** | `>= 3.14` (tools root) / `>= 3.12` (subprojects) | Testing and analysis tools in `tools/` (`tools/.python-version`, `tools/pyproject.toml`) |
+| **uv** | `>= 0.12.24` | Python environment and dependency manager (`tools/pyproject.toml`) |
+| **Buf CLI** | v2 compatible | Protobuf linting, breaking change checks, and gRPC code generation (`buf.yaml`, `buf.gen.yaml`) |
+| **yq (mikefarah)** | `v4` | YAML parser for `perla.yaml` / `perla.local.yaml` in repo scripts (Python `yq` is incompatible) |
+| **Git** | Any modern version | Syncing DBC repository, external repos, and Buf breaking checks (`scripts/sync.sh`) |
+| **iproute2 (`ip`)** | Any modern version | Managing CAN and vcan network interfaces (`scripts/can.sh`) |
+| **systemd** | Standard systemd | Managing background services (`systemctl`, `journalctl`); `systemd-networkd` for CAN auto-start at boot |
+| **cantool** | `v0.17.0` | Go DBC code generator (`go.einride.tech/can/cmd/cantool@v0.17.0`, run via `scripts/generate.sh`) |
+| **can-utils** | Recommended | CAN CLI utilities (`candump`, `cansend`) for inspecting and injecting frames |
+| **Display Server** | X11 / Wayland | Running GUI tools (`canbus-mock`, `canbus-viewer` via PySide6); use `QT_QPA_PLATFORM=offscreen` for headless test execution |
+
+> **Note on CI & Containers:** The project does not use Docker/containers or automated CI (`docs/architecture.md` C3, C5). Services run natively under systemd, and code health is verified locally via `scripts/check.sh`.
+
+### External Services & Data Sources
+
+- **CAN Database**: The DBC file (`can-db/CAN_DB.dbc`) is synced from [Eko-Energia/CAN-DATABASE](https://github.com/Eko-Energia/CAN-DATABASE) (`ref: master` configured in `perla.yaml`) via `scripts/sync.sh`. Required to generate DBC Go bindings before building `can-bridge`.
+- **can-bridge**: In-repo gRPC service (`localhost:50051`). Required at runtime by `data-logger`, `telemetry-uplink`, and `canbus-viewer`.
+- **Mosquitto MQTT Broker**: Listens on `localhost:1883` by default. Required at runtime by `telemetry-uplink` to forward telemetry batches.
+- **Production Hardware / Services (Vehicle)**: On the vehicle (Raspberry Pi 4B), hardware consists of an MCP2515 CAN controller on `can0` (500 kbit/s), USB SSD, and RTC (`docs/architecture.md` C1); Mosquitto bridges traffic to pitstop over Tailscale (C6). Local development uses virtual CAN (`vcan0`) and does not require this hardware.
+
+### Configuration & Environment
+
+- **Configuration Files**:
+  - `perla.yaml`: Monorepo settings (CAN interface, bitrate, service addresses, intervals, external repos).
+  - `perla.local.yaml`: Optional per-machine overrides (git-ignored).
+- **Environment Variables**:
+  - `NO_COLOR`: Disables ANSI color output in repo scripts (`scripts/lib/common.sh`).
+  - `CANBUS_VIEWER_GRPC_GEN`: Optional path override for Python gRPC stubs in `canbus-viewer` (`tools/canbus-viewer/src/canbus_viewer/core/stubs.py`).
+  - `QT_QPA_PLATFORM`: Set to `offscreen` to run Qt GUI tests/tools without a display.
+  - `SUDO_USER`: Read by `scripts/services.sh` to assign service user permissions.
+- **Filesystem & Permissions**:
+  - Root / `sudo` privileges: Required for `scripts/can.sh` (network interface management) and `scripts/services.sh` (systemd unit installation into `/etc/systemd/system` and binaries into `/usr/local/bin`).
+  - Data directories: `/var/lib/perla/logs` (CSV logs) and `/var/lib/perla/archive` (Parquet archives), defined in `perla.yaml` and provisioned via systemd `StateDirectory=perla`.
+
+### Build & Test Commands
+
+- **Full Setup / Build**: Run `scripts/setup.sh` (or `scripts/sync.sh`, `scripts/generate.sh`, and `scripts/build.sh`).
+- **Environment & Build Verification**: Run `scripts/check.sh` (checks dependencies, kernel CAN, protobuf breaking changes/lint, and Go compilation).
+- **Go Tests**: Run `cd services && go test ./...` (requires code generation via `scripts/generate.sh` first).
+- **Python Tests**: Run `uv run pytest` inside `tools/canbus-mock` or `tools/canbus-viewer`.
+
 ## Scripts
 
 Need bash, git and [mikefarah/yq](https://github.com/mikefarah/yq) v4. Run `scripts/check.sh` to see what's missing.
