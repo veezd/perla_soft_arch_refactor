@@ -69,10 +69,10 @@ Sample every 1 s. `Watch` uses `grpcserve.Broker` with a single cached key.
 health-monitor reports its own status to itself in-process (no self-RPC).
 
 ## Steps
-- [ ] Rules table tests and parser tests (fixtures: `ip -json` output for vcan, can up ERROR-ACTIVE, BUS-OFF; meminfo; get_throttled values `0x0`, `0x50005`) → fail → implement.
-- [ ] Server tests over `bufconn`: report stream lifecycle → OFFLINE after timeout and on stream close; Watch gets cached state on connect.
-- [ ] Unit template, `perla.yaml`, README.
-- [ ] Commit `feat(health-monitor): aggregate service and system health`.
+- [x] Rules table tests and parser tests (fixtures: `ip -json` output for vcan, can up ERROR-ACTIVE, BUS-OFF; meminfo; get_throttled values `0x0`, `0x50005`) → fail → implement.
+- [x] Server tests over `bufconn`: report stream lifecycle → OFFLINE after timeout and on stream close; Watch gets cached state on connect.
+- [x] Unit template, `perla.yaml`, README.
+- [x] Commit `feat(health-monitor): aggregate service and system health`.
 
 ## Test cases (lifecycle)
 
