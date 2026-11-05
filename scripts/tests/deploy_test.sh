@@ -93,6 +93,16 @@ check "can-bridge: flags come from perla.yaml" grep -q '^ExecStart=@BIN@ -i @CAN
 check "perla.yaml: services.can-bridge.addr" test "$(yq '.services["can-bridge"].addr' "$REPO/perla.yaml")" = "localhost:50051"
 check "perla.yaml: services.can-bridge.log_level" test "$(yq '.services["can-bridge"].log_level' "$REPO/perla.yaml")" = "info"
 
+HM="$REPO/services/health-monitor/health-monitor.service"
+check "health-monitor: Type=notify" grep -q '^Type=notify' "$HM"
+check "health-monitor: WatchdogSec=5" grep -q '^WatchdogSec=5' "$HM"
+check "health-monitor: RestartSec=1" grep -q '^RestartSec=1' "$HM"
+check "health-monitor: PartOf=perla.target" grep -q '^PartOf=perla.target' "$HM"
+check "health-monitor: flags come from perla.yaml" grep -q '^ExecStart=@BIN@ -addr @CFG_ADDR@ -critical=@CFG_CRITICAL@ -normal=@CFG_NORMAL@ -periodic=@CFG_PERIODIC@ -heartbeat-timeout @CFG_HEARTBEAT_TIMEOUT@ -can-iface @CAN_IFACE@ -data-dir @CFG_DATA_DIR@ ' "$HM"
+check "perla.yaml: services.health-monitor.addr" test "$(yq '.services["health-monitor"].addr' "$REPO/perla.yaml")" = "localhost:50053"
+check "perla.yaml: services.health-monitor.critical" test "$(yq '.services["health-monitor"].critical' "$REPO/perla.yaml")" = "can-bridge,vehicle-state"
+check "perla.yaml: services.health-monitor.periodic" test "$(yq '.services["health-monitor"].periodic' "$REPO/perla.yaml")" = "data-archiver=4h"
+
 TARGET="$REPO/deploy/systemd/perla.target"
 check "perla.target exists" test -f "$TARGET"
 check "perla.target: Description" grep -q '^Description=Perla services' "$TARGET"
@@ -106,7 +116,7 @@ echo "== services.sh install/uninstall =="
 SB="$TMP/sb"
 make_sandbox "$SB" || { echo "cannot copy the repo"; exit 1; }
 mkdir -p "$SB/build" "$TMP/units" "$TMP/bin"
-for svc in can-bridge data-logger telemetry-uplink data-archiver; do
+for svc in health-monitor can-bridge data-logger telemetry-uplink data-archiver; do
     printf '#!/bin/sh\n' >"$SB/build/$svc"
     chmod +x "$SB/build/$svc"
 done
@@ -118,6 +128,11 @@ if "$SB/scripts/services.sh" install >"$TMP/install.out" 2>&1; then pass "instal
 U="$TMP/units/perla-can-bridge.service"
 check "can-bridge unit installed" test -f "$U"
 check "can-bridge unit: ExecStart rendered" grep -q "^ExecStart=$TMP/bin/perla-can-bridge -i vcan0 -addr localhost:50051 -log-level info\$" "$U"
+HU="$TMP/units/perla-health-monitor.service"
+check "health-monitor unit installed" test -f "$HU"
+check "health-monitor unit: ExecStart rendered" grep -q "^ExecStart=$TMP/bin/perla-health-monitor -addr localhost:50053 -critical=can-bridge,vehicle-state -normal=data-logger,telemetry-uplink -periodic=data-archiver=4h -heartbeat-timeout 3s -can-iface vcan0 -data-dir /var/lib/perla -cpu-temp-warn-c 80 -disk-free-warn-pct 10 -min-plausible-year 2026 -log-level info\$" "$HU"
+check_fails "health-monitor unit: no placeholders left" grep -q '@[A-Z_]*@' "$HU"
+check "health-monitor enabled" grep -q '^systemctl enable --quiet perla-health-monitor.service' "$FAKE_LOG"
 check "can-bridge unit: device ordering rendered" grep -q 'sys-subsystem-net-devices-vcan0.device' "$U"
 check_fails "can-bridge unit: no placeholders left" grep -q '@[A-Z_]*@' "$U"
 check "perla.target installed" test -f "$TMP/units/perla.target"

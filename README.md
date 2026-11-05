@@ -89,6 +89,7 @@ Service unit templates may use `@BIN@`, `@CAN_IFACE@`, `@USER@` and `@CFG_<KEY>@
 | Service | Purpose |
 |---------|---------|
 | [can-bridge](services/can-bridge/README.md) | SocketCAN ⇄ gRPC bridge, decodes frames with the DBC, stamps wall and monotonic receive time |
+| [health-monitor](services/health-monitor/README.md) | Collects status reports from every service and system metrics (CPU temperature, power, memory, disk, `can0`, clock); streams `SystemHealth` with driver warnings |
 | [data-logger](services/data-logger/README.md) | Logs every bridge frame to hourly CSV files (raw frames + decoded signals) |
 | [data-archiver](services/data-archiver/README.md) | Every 4 h (timer) merges closed CSV logs into sorted, zstd Parquet files |
 | [telemetry-uplink](services/telemetry-uplink/) | Batches every bridge frame as JSON and publishes it to the local mosquitto broker (forwarded to pitstop) |
