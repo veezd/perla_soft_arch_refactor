@@ -1,0 +1,15 @@
+# Installed by scripts/can.sh install into /etc/systemd/network/.
+# Configures every real CAN adapter (can0, can1, ...) and brings it up.
+# @CAN_BITRATE@ is filled in from can.bitrate in perla.yaml.
+
+[Match]
+Name=can*
+
+[Link]
+# CAN has no IP, don't hold up network-online.target
+RequiredForOnline=no
+
+[CAN]
+BitRate=@CAN_BITRATE@
+# Recover from bus-off automatically
+RestartSec=100ms

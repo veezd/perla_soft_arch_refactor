@@ -2,6 +2,7 @@ package codec
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	canGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1"
 
 	"go.einride.tech/can"
+	"go.einride.tech/can/pkg/descriptor"
 )
 
 func newCodec() *Codec {
@@ -118,6 +120,22 @@ func TestEncodeRejects(t *testing.T) {
 				t.Fatal("Encode() succeeded, want error")
 			}
 		})
+	}
+}
+
+func TestIDsSorted(t *testing.T) {
+	db := &descriptor.Database{Messages: []*descriptor.Message{
+		{ID: 0x30, Name: "C", Length: 8},
+		{ID: 0x10, Name: "A", Length: 8},
+		{ID: 0x20, Name: "B", Length: 8},
+	}}
+	c := New(db)
+	got := c.IDs()
+	if want := []uint32{0x10, 0x20, 0x30}; !slices.Equal(got, want) {
+		t.Fatalf("IDs() = %v, want %v", got, want)
+	}
+	if len(got) != c.Len() {
+		t.Fatalf("len(IDs()) = %d, want Len() = %d", len(got), c.Len())
 	}
 }
 

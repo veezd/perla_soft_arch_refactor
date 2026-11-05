@@ -4,7 +4,9 @@ package codec
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"time"
 
 	canGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1"
@@ -41,6 +43,11 @@ func New(db *descriptor.Database) *Codec {
 // Len zwraca liczbe wiadomosci w DBC.
 func (c *Codec) Len() int {
 	return len(c.messages)
+}
+
+// IDs zwraca rosnaco posortowane ID wszystkich wiadomosci w DBC.
+func (c *Codec) IDs() []uint32 {
+	return slices.Sorted(maps.Keys(c.messages))
 }
 
 // Known mowi czy ramka o danym ID jest zdefiniowana w DBC.

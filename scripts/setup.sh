@@ -14,7 +14,8 @@ Checks dependencies, clones can-db and external repos, generates code,
 installs Go/Python dependencies and builds services.
 
 Options:
-  --can         Also bring up the CAN interface (scripts/can.sh up, needs sudo)
+  --can         Also set up CAN interfaces via systemd-networkd, now and at boot
+                (scripts/can.sh install, needs sudo)
   --services    Also install and start systemd services (scripts/services.sh install, needs sudo)
   -h, --help    Show this help message and exit
 EOF
@@ -41,7 +42,7 @@ install_deps
 "$SCRIPTS_DIR/build.sh"
 
 if $WITH_CAN; then
-    "$SCRIPTS_DIR/can.sh" up
+    "$SCRIPTS_DIR/can.sh" install
 fi
 if $WITH_SERVICES; then
     "$SCRIPTS_DIR/services.sh" install
@@ -49,5 +50,5 @@ fi
 
 echo ""
 ok "${BOLD}Setup complete${RESET}"
-$WITH_CAN || info "Bring up CAN with: scripts/can.sh up"
+$WITH_CAN || info "Set up CAN (now and at boot) with: scripts/can.sh install"
 $WITH_SERVICES || info "Install services with: scripts/services.sh install"
