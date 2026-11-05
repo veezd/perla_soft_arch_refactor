@@ -140,7 +140,7 @@ service_templates() {
 # Services currently installed by scripts/services.sh (/etc/systemd/system/perla-<name>.service)
 installed_services() {
     local unit
-    for unit in /etc/systemd/system/perla-*.service; do
+    for unit in "${PERLA_UNIT_DIR:-/etc/systemd/system}"/perla-*.service; do
         [ -e "$unit" ] || continue
         unit="$(basename "$unit" .service)"
         echo "${unit#perla-}"

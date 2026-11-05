@@ -56,7 +56,9 @@ func (c *Codec) Known(id uint32) bool {
 	return ok
 }
 
-func (c *Codec) Decode(f can.Frame, receivedAt time.Time) (*canGrpc.Frame, error) {
+// Decode tlumaczy ramke z magistrali. receivedAt to czas scienny odbioru (Frame.timestamp),
+// receivedMonoNs to CLOCK_MONOTONIC w tym samym momencie (Frame.received_mono_ns).
+func (c *Codec) Decode(f can.Frame, receivedAt time.Time, receivedMonoNs int64) (*canGrpc.Frame, error) {
 	m, ok := c.messages[f.ID]
 	if !ok {
 		return nil, fmt.Errorf("%w: 0x%X", ErrUnknownFrame, f.ID)
@@ -80,11 +82,12 @@ func (c *Codec) Decode(f can.Frame, receivedAt time.Time) (*canGrpc.Frame, error
 	}
 
 	return &canGrpc.Frame{
-		Id:        f.ID,
-		Name:      m.desc.Name,
-		Signals:   signals,
-		RawData:   append([]byte(nil), f.Data[:f.Length]...),
-		Timestamp: timestamppb.New(receivedAt),
+		Id:             f.ID,
+		Name:           m.desc.Name,
+		Signals:        signals,
+		RawData:        append([]byte(nil), f.Data[:f.Length]...),
+		Timestamp:      timestamppb.New(receivedAt),
+		ReceivedMonoNs: receivedMonoNs,
 	}, nil
 }
 

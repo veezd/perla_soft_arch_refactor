@@ -16,6 +16,7 @@
 
 [Unit]
 Description=Perla telemetry uplink (can-bridge -> MQTT -> pitstop)
+PartOf=perla.target
 # Starts can-bridge and mosquitto too if installed; the uplink reconnects on its own when either restarts
 Wants=perla-can-bridge.service mosquitto.service
 After=perla-can-bridge.service mosquitto.service
@@ -36,4 +37,4 @@ Restart=always
 RestartSec=2
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=perla.target

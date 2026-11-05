@@ -57,8 +57,10 @@ Pierwsza konfiguracja repo. Można go uruchamiać wielokrotnie. Kolejno:
 
 Opcja `--can` dodatkowo instaluje konfigurację systemd-networkd dla CAN (`can.sh install`), więc interfejsy są podnoszone od razu i przy każdym starcie. Opcja `--services` instaluje serwisy systemd. Obie wymagają sudo.
 
-### `update.sh [--services]`
+### `update.sh [--services] [--ref <tag|commit>]`
 Codzienna aktualizacja. Robi `git pull --ff-only`, a potem to samo co `setup.sh`: sync, generowanie, zależności i budowanie. Jeśli masz niezacommitowane zmiany, pomija `git pull` (z ostrzeżeniem). Jeśli gałąź się rozjechała z remote, przerywa i trzeba to rozwiązać ręcznie. Opcja `--services` przeinstalowuje i restartuje **już zainstalowane** serwisy.
+
+Opcja `--ref` służy do wycofania wersji (rollback): zamiast `git pull` robi `git fetch --tags` i `git checkout --detach <tag|commit>`, a potem te same kroki co zwykle. Nieznany ref albo niezacommitowane zmiany przerywają skrypt, zanim cokolwiek się zmieni (przed sync, generowaniem i budowaniem). Na odłączonym HEAD (po `--ref`) zwykłe `update.sh` odmawia z podpowiedzią `git switch main`, żeby wrócić do śledzenia gałęzi.
 
 ### `check.sh [opcje]`
 Diagnostyka. Nic nie zmienia, tylko raportuje PASS, WARN lub FAIL. Sprawdza:
@@ -94,11 +96,13 @@ Zarządza serwisami jako jednostkami systemd (wymaga sudo). Serwis to `services/
 
 | Polecenie | Działanie |
 |-----------|-----------|
-| `install` | Kopiuje `build/<nazwa>` do `/usr/local/bin/perla-<nazwa>` i szablon (oraz timer) do `/etc/systemd/system/`, potem włącza i (re)startuje serwis albo jego timer |
-| `uninstall` | Zatrzymuje serwis, wyłącza go i usuwa jednostkę oraz binarkę |
+| `install` | Kopiuje `build/<nazwa>` do `/usr/local/bin/perla-<nazwa>` i szablon (oraz timer) do `/etc/systemd/system/`, potem włącza i (re)startuje serwis albo jego timer. Instaluje i włącza też `perla.target` (z `deploy/systemd/`) |
+| `uninstall` | Zatrzymuje serwis, wyłącza go i usuwa jednostkę oraz binarkę. `perla.target` znika razem z ostatnim serwisem |
 | `status` | `systemctl status` |
 | `restart` | Restart serwisów |
 | `logs` | Śledzenie logów (`journalctl -f`) |
+
+Każda jednostka ma `WantedBy=perla.target` i `PartOf=perla.target`, więc `systemctl start perla.target` uruchamia wszystkie włączone serwisy Perli, a `systemctl stop perla.target` zatrzymuje je wszystkie. Target jest włączony, więc całość wstaje po starcie systemu.
 
 Bez podanej nazwy `install` działa na wszystkie szablony, a pozostałe polecenia na wszystkie zainstalowane serwisy. W szablonie przy instalacji podmieniane są:
 - `@BIN@`: ścieżka binarki,
@@ -106,38 +110,41 @@ Bez podanej nazwy `install` działa na wszystkie szablony, a pozostałe poleceni
 - `@USER@`: użytkownik, który uruchomił skrypt,
 - `@CFG_<KLUCZ>@`: wartość `services.<nazwa>.<klucz>` z `perla.yaml` (klucz wielkimi literami, `-` → `_`, np. `services.data-logger.fsync_interval` → `@CFG_FSYNC_INTERVAL@`). Brak wartości dla użytego placeholdera przerywa instalację. Po zmianie ustawień uruchom ponownie `install`.
 
-Przykładowy szablon:
+Przykładowy szablon (skrócony `services/can-bridge/can-bridge.service`):
 
 ```ini
 [Unit]
 Description=Perla CAN bridge (SocketCAN <-> gRPC)
-After=network.target systemd-networkd.service
+PartOf=perla.target
+After=sys-subsystem-net-devices-@CAN_IFACE@.device network.target
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 User=@USER@
-ExecStart=@BIN@ -i @CAN_IFACE@ -addr localhost:50051 -log-level info
+ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -log-level @CFG_LOG_LEVEL@
 Restart=always
-RestartSec=2
+RestartSec=1
+Nice=-10
+CPUWeight=1000
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=perla.target
 ```
 
-Tak wygląda `services/can-bridge/can-bridge.service`. `Restart=always` razem ze `StartLimitIntervalSec=0` sprawia, że systemd podnosi serwis po każdym zakończeniu i nigdy nie przestaje próbować, np. gdy adapter CAN jest odłączony. Sam interfejs CAN konfiguruje systemd-networkd (`can.sh install`), a nie jednostka serwisu.
+ `Restart=always` razem ze `StartLimitIntervalSec=0` sprawia, że systemd podnosi serwis po każdym zakończeniu i nigdy nie przestaje próbować, np. gdy adapter CAN jest odłączony. Sam interfejs CAN konfiguruje systemd-networkd (`can.sh install`), a nie jednostka serwisu.
 
 ### `can.sh <up|down|status|install|uninstall> [interfejs]`
 Obsługa interfejsu CAN (domyślnie `can.interface`):
 - `up`: interfejs `vcan*` jest tworzony jako wirtualny, każdy inny jest konfigurowany jako prawdziwy adapter z `can.bitrate`; w obu przypadkach interfejs zostaje podniesiony,
 - `down`: opuszcza interfejs,
 - `status`: pokazuje szczegóły i statystyki,
-- `install`: kopiuje pliki z `scripts/networkd/` do `/etc/systemd/network/` (podmieniając `@CAN_BITRATE@` na `can.bitrate`), włącza `systemd-networkd` i od razu stosuje konfigurację. Od tej pory `vcan0` i każdy adapter `can*` są podnoszone przy każdym starcie systemu,
+- `install`: kopiuje pliki z `deploy/systemd-networkd/` do `/etc/systemd/network/` (podmieniając `@CAN_BITRATE@` na `can.bitrate`), włącza `systemd-networkd` i od razu stosuje konfigurację. Od tej pory `vcan0` i każdy adapter `can*` są podnoszone przy każdym starcie systemu,
 - `uninstall`: usuwa te pliki. `systemd-networkd` zostaje włączony, a interfejsy zostają w obecnym stanie do restartu.
 
 Wszystkie polecenia poza `status` wymagają sudo. Po `up` bez `install` wirtualny interfejs znika po restarcie komputera.
 
-Pliki w `scripts/networkd/`:
+Pliki w `deploy/systemd-networkd/`:
 
 | Plik | Działanie |
 |------|-----------|
