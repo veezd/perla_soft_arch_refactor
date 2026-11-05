@@ -16,7 +16,8 @@ concepts. Domain rules live in the services.
   STALE; a source newer than `now` counts as FRESH.
 - `sdnotify`: `Ready`, `Stopping`, `Status` and a liveness-checked `Watchdog`
   loop over a raw `NOTIFY_SOCKET` datagram (no cgo, no go-systemd). Everything
-  is a no-op outside systemd.
+  is a no-op outside systemd. `Progress` (`Beat` from the main loop, `Alive` as the
+  watchdog callback) is the ready-made liveness check: alive when the loop beat since the last ping.
 - `atomicfile`: `Write` (tmp in the same directory, fsync, rename, fsync of the
   directory) and `Read`. A stale `<path>.tmp` left by a crash is removed by the
   next `Write`.

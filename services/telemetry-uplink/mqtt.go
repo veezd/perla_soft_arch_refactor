@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/status"
+
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
@@ -43,14 +45,27 @@ func newMQTTClient(broker, clientID string) mqtt.Client {
 // Paczka zostaje w kolejce, dopoki broker jej nie potwierdzi, wiec przy zerwaniu polaczenia
 // nic nie ginie (poza paczkami wyrzuconymi z pelnej kolejki). Dostarczenie at-least-once.
 type publisher struct {
-	client   mqtt.Client
+	client   mqttClient
 	topic    string
 	queue    *batchQueue
 	draining atomic.Bool
+
+	// published liczy kazde wywolanie Publish (takze ponowne), acked paczki potwierdzone przez broker
+	published, acked *status.Counter
+	retryDelay       time.Duration
 }
 
-func newPublisher(client mqtt.Client, topic string, queue *batchQueue) *publisher {
-	return &publisher{client: client, topic: topic, queue: queue}
+// mqttClient to czesc mqtt.Client, ktorej uzywa publisher (mqtt.Client ja spelnia).
+type mqttClient interface {
+	Publish(topic string, qos byte, retained bool, payload any) mqtt.Token
+	IsConnectionOpen() bool
+}
+
+func newPublisher(client mqttClient, topic string, queue *batchQueue) *publisher {
+	return &publisher{
+		client: client, topic: topic, queue: queue,
+		published: &status.Counter{}, acked: &status.Counter{}, retryDelay: retryDelay,
+	}
 }
 
 // drain konczy run, gdy tylko kolejka bedzie pusta.
@@ -78,7 +93,7 @@ func (p *publisher) run(ctx context.Context) {
 
 		if !p.client.IsConnectionOpen() {
 			// ponowne laczenie robi paho w tle
-			if !sleep(ctx, retryDelay) {
+			if !sleep(ctx, p.retryDelay) {
 				return
 			}
 			continue
@@ -92,18 +107,20 @@ func (p *publisher) run(ctx context.Context) {
 			if failures == 1 || failures%30 == 0 {
 				slog.Warn("publishing batch failed, retrying", "topic", p.topic, "frames", b.frames, "attempt", failures, "err", err)
 			}
-			if !sleep(ctx, retryDelay) {
+			if !sleep(ctx, p.retryDelay) {
 				return
 			}
 			continue
 		}
 		failures = 0
+		p.acked.Add(1)
 		p.queue.remove(b.seq)
 		slog.Debug("batch published", "topic", p.topic, "frames", b.frames, "bytes", len(b.payload))
 	}
 }
 
 func (p *publisher) publish(ctx context.Context, payload []byte) error {
+	p.published.Add(1)
 	tok := p.client.Publish(p.topic, qos, false, payload)
 	timer := time.NewTimer(publishTimeout)
 	defer timer.Stop()

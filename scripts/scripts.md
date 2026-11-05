@@ -120,9 +120,10 @@ After=sys-subsystem-net-devices-@CAN_IFACE@.device network.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+Type=notify
+WatchdogSec=5
 User=@USER@
-ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -log-level @CFG_LOG_LEVEL@
+ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -health-addr @CFG_HEALTH_ADDR@ -log-level @CFG_LOG_LEVEL@
 Restart=always
 RestartSec=1
 Nice=-10

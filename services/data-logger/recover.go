@@ -15,65 +15,72 @@ const recoverChunk = 64 << 10
 
 // recoverParts domyka pliki .csv.part zostawione przez przerwany proces (crash uslugi,
 // utrata zasilania). Ucina niepelny ostatni wiersz (i ewentualne bajty zerowe na koncu),
-// a plik z samym naglowkiem albo bez zadnego pelnego wiersza usuwa.
-func recoverParts(dir string) error {
+// a plik z samym naglowkiem albo bez zadnego pelnego wiersza usuwa. Zwraca liczbe
+// odzyskanych plikow (usuniete puste sie nie licza).
+func recoverParts(dir string) (int, error) {
 	parts, err := filepath.Glob(filepath.Join(dir, "*"+datafiles.CSVExt+datafiles.PartExt))
 	if err != nil {
-		return err
+		return 0, err
 	}
+	recovered := 0
 	for _, path := range parts {
-		if err := recoverPart(path); err != nil {
-			return fmt.Errorf("recover %s: %w", path, err)
+		ok, err := recoverPart(path)
+		if err != nil {
+			return recovered, fmt.Errorf("recover %s: %w", path, err)
+		}
+		if ok {
+			recovered++
 		}
 	}
-	return nil
+	return recovered, nil
 }
 
-func recoverPart(path string) error {
+// recoverPart zwraca true, gdy plik zostal odzyskany jako .csv, false, gdy go usunieto.
+func recoverPart(path string) (bool, error) {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return err
+		return false, err
 	}
 	end, err := lastNewline(f, info.Size())
 	if err != nil {
-		return err
+		return false, err
 	}
 	headerEnd, err := firstNewline(f, min(info.Size(), recoverChunk))
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if end < 0 || end == headerEnd {
 		// brak pelnego wiersza danych
 		f.Close()
 		if err := os.Remove(path); err != nil {
-			return err
+			return false, err
 		}
 		slog.Warn("removed unfinished log file without data", "file", path)
-		return datafiles.SyncDir(filepath.Dir(path))
+		return false, datafiles.SyncDir(filepath.Dir(path))
 	}
 
 	if cut := info.Size() - (end + 1); cut > 0 {
 		if err := f.Truncate(end + 1); err != nil {
-			return err
+			return false, err
 		}
 		slog.Warn("truncated partial last row of unfinished log file", "file", path, "bytes_cut", cut)
 	}
 	if err := f.Sync(); err != nil {
-		return err
+		return false, err
 	}
 	f.Close()
 	if err := finalize(path); err != nil {
-		return err
+		return false, err
 	}
 	slog.Info("recovered unfinished log file", "file", path[:len(path)-len(datafiles.PartExt)])
-	return nil
+	return true, nil
 }
 
 // firstNewline zwraca pozycje pierwszego '\n' (koniec naglowka) w pierwszych size bajtach albo -1.

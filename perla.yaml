@@ -22,6 +22,8 @@ services:
     addr: localhost:50051
     # debug|info|warn|error
     log_level: info
+    # health-monitor gRPC address (every service reports its status there)
+    health_addr: localhost:50053
   telemetry-uplink:
     # can-bridge gRPC address
     bridge_addr: localhost:50051
@@ -34,6 +36,8 @@ services:
     send_interval: 500ms
     # Max batches kept while the broker is unreachable, oldest dropped first
     buffer_batches: 60
+    # health-monitor gRPC address
+    health_addr: localhost:50053
   data-logger:
     # can-bridge gRPC address
     bridge_addr: localhost:50051
@@ -45,6 +49,8 @@ services:
     rotate_interval: 1h
     # ...or earlier, when the current file reaches this size
     rotate_size_mb: 512
+    # health-monitor gRPC address
+    health_addr: localhost:50053
   data-archiver:
     # Must match data-logger data_dir
     logs_dir: /var/lib/perla/logs
@@ -52,6 +58,8 @@ services:
     archive_dir: /var/lib/perla/archive
     # How often CSV files are merged into Parquet (systemd time span)
     window: 4h
+    # health-monitor gRPC address
+    health_addr: localhost:50053
 
 # Extra repos cloned into tools/<name>_ext or services/<name>_ext
 external: []

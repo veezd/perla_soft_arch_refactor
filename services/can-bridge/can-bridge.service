@@ -14,9 +14,12 @@ After=sys-subsystem-net-devices-@CAN_IFACE@.device network.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+Type=notify
+# Sends READY=1 once the CAN socket and the gRPC listener are open, then WATCHDOG=1 while the
+# receive loop makes progress (also on a silent bus). A stuck loop gets the process restarted.
+WatchdogSec=5
 User=@USER@
-ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -log-level @CFG_LOG_LEVEL@
+ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -health-addr @CFG_HEALTH_ADDR@ -log-level @CFG_LOG_LEVEL@
 Restart=always
 RestartSec=1
 # Critical path of the whole system: wins CPU over the other services

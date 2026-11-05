@@ -11,12 +11,15 @@ After=perla-can-bridge.service
 StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+Type=notify
+# READY=1 after CSV recovery; WATCHDOG=1 while the writer loop iterates
+WatchdogSec=5
 User=@USER@
 # Creates /var/lib/perla owned by @USER@ (shared with perla-data-archiver)
 StateDirectory=perla
 ExecStart=@BIN@ \
     -addr @CFG_BRIDGE_ADDR@ \
+    -health-addr @CFG_HEALTH_ADDR@ \
     -dir @CFG_DATA_DIR@ \
     -fsync-interval @CFG_FSYNC_INTERVAL@ \
     -rotate-interval @CFG_ROTATE_INTERVAL@ \

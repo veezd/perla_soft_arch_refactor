@@ -77,7 +77,13 @@ make_sandbox() {
 echo "== unit templates =="
 for unit in "$REPO"/services/*/*.service; do
     name="$(basename "$unit" .service)"
+    if [ "$name" != "health-monitor" ]; then # the server itself has no reporter
+        check "$name: -health-addr from perla.yaml" grep -q -- '-health-addr @CFG_HEALTH_ADDR@' "$unit"
+        check "$name: perla.yaml services.$name.health_addr" test "$(yq ".services[\"$name\"].health_addr" "$REPO/perla.yaml")" = "localhost:50053"
+    fi
     [ "$name" = "data-archiver" ] && continue # oneshot job driven by a timer
+    check "$name: Type=notify" grep -q '^Type=notify' "$unit"
+    check "$name: WatchdogSec=5" grep -q '^WatchdogSec=5$' "$unit"
     check "$name: Restart=always" grep -q '^Restart=always' "$unit"
     check "$name: StartLimitIntervalSec=0" grep -q '^StartLimitIntervalSec=0' "$unit"
     check "$name: WantedBy=perla.target" grep -q '^WantedBy=perla.target' "$unit"
@@ -89,7 +95,7 @@ CB="$REPO/services/can-bridge/can-bridge.service"
 check "can-bridge: ordered after the CAN device" grep -q '^After=.*sys-subsystem-net-devices-@CAN_IFACE@.device' "$CB"
 check "can-bridge: Nice=-10" grep -q '^Nice=-10' "$CB"
 check "can-bridge: CPUWeight=1000" grep -q '^CPUWeight=1000' "$CB"
-check "can-bridge: flags come from perla.yaml" grep -q '^ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -log-level @CFG_LOG_LEVEL@' "$CB"
+check "can-bridge: flags come from perla.yaml" grep -q '^ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -health-addr @CFG_HEALTH_ADDR@ -log-level @CFG_LOG_LEVEL@' "$CB"
 check "perla.yaml: services.can-bridge.addr" test "$(yq '.services["can-bridge"].addr' "$REPO/perla.yaml")" = "localhost:50051"
 check "perla.yaml: services.can-bridge.log_level" test "$(yq '.services["can-bridge"].log_level' "$REPO/perla.yaml")" = "info"
 
@@ -117,7 +123,7 @@ export PERLA_UNIT_DIR="$TMP/units" PERLA_BIN_DIR="$TMP/bin"
 if "$SB/scripts/services.sh" install >"$TMP/install.out" 2>&1; then pass "install (all) exits 0"; else fail "install (all) exits 0" "$(tail -5 "$TMP/install.out")"; fi
 U="$TMP/units/perla-can-bridge.service"
 check "can-bridge unit installed" test -f "$U"
-check "can-bridge unit: ExecStart rendered" grep -q "^ExecStart=$TMP/bin/perla-can-bridge -i vcan0 -addr localhost:50051 -log-level info\$" "$U"
+check "can-bridge unit: ExecStart rendered" grep -q "^ExecStart=$TMP/bin/perla-can-bridge -i vcan0 -addr localhost:50051 -health-addr localhost:50053 -log-level info\$" "$U"
 check "can-bridge unit: device ordering rendered" grep -q 'sys-subsystem-net-devices-vcan0.device' "$U"
 check_fails "can-bridge unit: no placeholders left" grep -q '@[A-Z_]*@' "$U"
 check "perla.target installed" test -f "$TMP/units/perla.target"
