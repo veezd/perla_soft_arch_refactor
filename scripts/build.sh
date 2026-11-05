@@ -12,6 +12,8 @@ Usage: $(basename "$0") [name...]
 
 Builds services/<name> into build/<name>. Without names, builds every service
 with a main package (skipping *_ext and grpc-gen). Run scripts/generate.sh first.
+The binaries carry the version from "git describe --always --dirty" (reported to
+health-monitor by perlakit/status).
 EOF
 }
 
@@ -42,10 +44,14 @@ fi
 
 [ -d "$ROOT_DIR/services/grpc-gen" ] || warn "services/grpc-gen is missing, run scripts/generate.sh first"
 
-step "Building services"
+# Injected into perlakit/status.BuildVersion, outside git (e.g. a tarball) it stays "dev".
+VERSION="$(git -C "$ROOT_DIR" describe --always --dirty 2>/dev/null || echo dev)"
+LDFLAGS="-X github.com/Eko-Energia/Perla-main/services/internal/perlakit/status.BuildVersion=$VERSION"
+
+step "Building services (version $VERSION)"
 mkdir -p "$ROOT_DIR/build"
 for name in "${NAMES[@]}"; do
     [ -d "$ROOT_DIR/services/$name" ] || die "No such service: services/$name"
-    (cd "$ROOT_DIR/services" && go build -o "$ROOT_DIR/build/$name" "./$name") || die "Build failed: $name"
+    (cd "$ROOT_DIR/services" && go build -ldflags "$LDFLAGS" -o "$ROOT_DIR/build/$name" "./$name") || die "Build failed: $name"
     ok "build/$name"
 done
