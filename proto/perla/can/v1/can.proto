@@ -29,7 +29,7 @@ message SubscribeRequest {
 }
 
 message Subscription {
-  repeated uint32 ids = 1;
+  repeated uint32 ids = 1; // puste = wszystkie ID wiadomosci z DBC
   repeated FrameSource sources = 2; // puste = oba zrodla
 }
 

@@ -92,6 +92,13 @@ func (s *CanBridgeServer) handleRequests(stream canGrpc.CanBridgeService_Subscri
 
 		switch action := req.GetAction().(type) {
 		case *canGrpc.SubscribeRequest_Add:
+			sources := sourcesMask(action.Add.GetSources())
+			// puste ids = wszystkie wiadomosci z DBC
+			if len(action.Add.GetIds()) == 0 {
+				s.broker.subscribe(sub, s.codec.IDs(), sources)
+				slog.Debug("subscribed", "peer", sub.peer, "ids", "all", "sources", sources)
+				continue
+			}
 			var known, unknown []uint32
 			for _, id := range action.Add.GetIds() {
 				if s.codec.Known(id) {
@@ -103,7 +110,6 @@ func (s *CanBridgeServer) handleRequests(stream canGrpc.CanBridgeService_Subscri
 			if len(unknown) > 0 {
 				slog.Warn("ignoring subscription to frame ids not in DBC", "peer", sub.peer, "ids", hexIDs(unknown))
 			}
-			sources := sourcesMask(action.Add.GetSources())
 			s.broker.subscribe(sub, known, sources)
 			slog.Debug("subscribed", "peer", sub.peer, "ids", hexIDs(known), "sources", sources)
 		case *canGrpc.SubscribeRequest_Remove:

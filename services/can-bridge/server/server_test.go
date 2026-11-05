@@ -281,3 +281,100 @@ func TestSubscribeFiltersBySource(t *testing.T) {
 	bridge.Publish(&canGrpc.Frame{Id: accVal, RawData: []byte{6}}, transmitted)
 	expectFrame(t, stream, 6, transmitted)
 }
+
+// expectIDs odbiera len(want) ramek i sprawdza, ze przyszly dokladnie te ID (w dowolnej kolejnosci).
+func expectIDs(t *testing.T, stream canGrpc.CanBridgeService_SubscribeClient, want ...uint32) {
+	t.Helper()
+	pending := make(map[uint32]bool, len(want))
+	for _, id := range want {
+		pending[id] = true
+	}
+	for range want {
+		got := recvID(t, stream)
+		if !pending[got] {
+			t.Fatalf("got frame 0x%X, want one of %v", got, pending)
+		}
+		delete(pending, got)
+	}
+}
+
+// Puste ids w add oznacza wszystkie wiadomosci z DBC, razem ze snapshotem z cache.
+func TestSubscribeEmptyMeansAll(t *testing.T) {
+	bridge, _, client := startServer(t)
+	accVal := dbcGen.Messages().SafeState_AccVal.ID
+	control := dbcGen.Messages().Dashboard_Control.ID
+	charger := dbcGen.Messages().Charger1_STATIC_OUT.ID
+
+	bridge.Publish(&canGrpc.Frame{Id: accVal}, received)
+	bridge.Publish(&canGrpc.Frame{Id: control}, received)
+
+	stream := subscribe(t, client)
+	waitSubscribers(t, bridge, charger, 1)
+	expectIDs(t, stream, accVal, control)
+
+	bridge.Publish(&canGrpc.Frame{Id: charger}, received)
+	if got := recvID(t, stream); got != charger {
+		t.Fatalf("got 0x%X, want live 0x%X", got, charger)
+	}
+}
+
+func TestSubscribeEmptyFiltersBySource(t *testing.T) {
+	bridge, _, client := startServer(t)
+	accVal := dbcGen.Messages().SafeState_AccVal.ID
+	control := dbcGen.Messages().Dashboard_Control.ID
+
+	bridge.Publish(&canGrpc.Frame{Id: accVal, RawData: []byte{1}}, received)
+	bridge.Publish(&canGrpc.Frame{Id: control, RawData: []byte{2}}, received)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := client.Subscribe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(t, stream, nil, []canGrpc.FrameSource{received})
+	waitSubscribers(t, bridge, accVal, 1)
+	expectIDs(t, stream, accVal, control)
+
+	bridge.Publish(&canGrpc.Frame{Id: accVal, RawData: []byte{3}}, transmitted)
+	bridge.Publish(&canGrpc.Frame{Id: accVal, RawData: []byte{4}}, received)
+	expectFrame(t, stream, 4, received)
+}
+
+func TestSubscribeAllThenRemove(t *testing.T) {
+	bridge, _, client := startServer(t)
+	accVal := dbcGen.Messages().SafeState_AccVal.ID
+	control := dbcGen.Messages().Dashboard_Control.ID
+
+	stream := subscribe(t, client)
+	waitSubscribers(t, bridge, control, 1)
+
+	send(t, stream, &canGrpc.SubscribeRequest{Action: &canGrpc.SubscribeRequest_Remove{Remove: &canGrpc.FrameIds{Ids: []uint32{control}}}})
+	waitSubscribers(t, bridge, control, 0)
+
+	bridge.Publish(&canGrpc.Frame{Id: control}, received)
+	bridge.Publish(&canGrpc.Frame{Id: accVal}, received)
+	if got := recvID(t, stream); got != accVal {
+		t.Fatalf("got 0x%X after removing it, want 0x%X", got, accVal)
+	}
+}
+
+func TestRemoveEmptyIsNoop(t *testing.T) {
+	bridge, _, client := startServer(t)
+	accVal := dbcGen.Messages().SafeState_AccVal.ID
+	control := dbcGen.Messages().Dashboard_Control.ID
+
+	stream := subscribe(t, client)
+	waitSubscribers(t, bridge, accVal, 1)
+
+	// zadania sa przetwarzane po kolei, wiec po zniknieciu control puste remove juz przeszlo
+	send(t, stream, &canGrpc.SubscribeRequest{Action: &canGrpc.SubscribeRequest_Remove{Remove: &canGrpc.FrameIds{}}})
+	send(t, stream, &canGrpc.SubscribeRequest{Action: &canGrpc.SubscribeRequest_Remove{Remove: &canGrpc.FrameIds{Ids: []uint32{control}}}})
+	waitSubscribers(t, bridge, control, 0)
+	waitSubscribers(t, bridge, accVal, 1)
+
+	bridge.Publish(&canGrpc.Frame{Id: accVal}, received)
+	if got := recvID(t, stream); got != accVal {
+		t.Fatalf("got 0x%X, want 0x%X", got, accVal)
+	}
+}
