@@ -18,6 +18,7 @@ Skrypty czytają ustawienia z `perla.yaml` w katalogu głównym:
 | `can.interface` | Interfejs CAN, np. `vcan0` (wirtualny) albo `can0` (prawdziwy adapter) |
 | `can.bitrate` | Bitrate, używany tylko dla prawdziwego adaptera |
 | `external` | Lista zewnętrznych repo (`name`, `kind: tool\|service`, `repo`, `ref`) |
+| `services.<nazwa>.<klucz>` | Ustawienia serwisu systemd, wstawiane do jego szablonu jako `@CFG_<KLUCZ>@` przy `services.sh install` |
 
 Repo z `external` trafiają do `tools/<name>_ext` albo `services/<name>_ext` i są ignorowane przez gita. Skrypty tylko je klonują, niczego w nich nie budują.
 
@@ -89,11 +90,11 @@ Uruchom po każdej zmianie w `proto/` lub w DBC. Bez sklonowanego `can-db` końc
 Kompiluje serwisy Go do `build/<nazwa>`. Bez argumentów buduje każdy `services/<nazwa>/` z pakietem `main`, z pominięciem `*_ext` i `grpc-gen`. Wymaga wcześniej uruchomionego `generate.sh`.
 
 ### `services.sh <polecenie> [nazwa…]`
-Zarządza serwisami jako jednostkami systemd (wymaga sudo). Serwis to `services/<nazwa>/` z szablonem `services/<nazwa>/<nazwa>.service`.
+Zarządza serwisami jako jednostkami systemd (wymaga sudo). Serwis to `services/<nazwa>/` z szablonem `services/<nazwa>/<nazwa>.service`. Jeśli obok jest też `services/<nazwa>/<nazwa>.timer`, instalowany jest jako `perla-<nazwa>.timer` i to timer jest włączany zamiast serwisu (np. `data-archiver`); `restart` restartuje wtedy timer, a nie samo zadanie.
 
 | Polecenie | Działanie |
 |-----------|-----------|
-| `install` | Kopiuje `build/<nazwa>` do `/usr/local/bin/perla-<nazwa>` i szablon do `/etc/systemd/system/perla-<nazwa>.service`, potem włącza i (re)startuje serwis |
+| `install` | Kopiuje `build/<nazwa>` do `/usr/local/bin/perla-<nazwa>` i szablon (oraz timer) do `/etc/systemd/system/`, potem włącza i (re)startuje serwis albo jego timer |
 | `uninstall` | Zatrzymuje serwis, wyłącza go i usuwa jednostkę oraz binarkę |
 | `status` | `systemctl status` |
 | `restart` | Restart serwisów |
@@ -102,7 +103,8 @@ Zarządza serwisami jako jednostkami systemd (wymaga sudo). Serwis to `services/
 Bez podanej nazwy `install` działa na wszystkie szablony, a pozostałe polecenia na wszystkie zainstalowane serwisy. W szablonie przy instalacji podmieniane są:
 - `@BIN@`: ścieżka binarki,
 - `@CAN_IFACE@`: `can.interface`,
-- `@USER@`: użytkownik, który uruchomił skrypt.
+- `@USER@`: użytkownik, który uruchomił skrypt,
+- `@CFG_<KLUCZ>@`: wartość `services.<nazwa>.<klucz>` z `perla.yaml` (klucz wielkimi literami, `-` → `_`, np. `services.data-logger.fsync_interval` → `@CFG_FSYNC_INTERVAL@`). Brak wartości dla użytego placeholdera przerywa instalację. Po zmianie ustawień uruchom ponownie `install`.
 
 Przykładowy szablon:
 

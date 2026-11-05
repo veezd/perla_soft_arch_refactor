@@ -1,0 +1,39 @@
+# Template, installed by scripts/services.sh as /etc/systemd/system/perla-telemetry-uplink.service.
+# @BIN@, @USER@ and @CFG_*@ (services.telemetry-uplink.* in perla.yaml) are filled in on install.
+#
+# Subscribes to every frame published by can-bridge over gRPC and every send_interval
+# publishes one batch to the local mosquitto broker (mqtt_host:mqtt_port), on topic
+# <topic>, from where it reaches pitstop. The payload keeps the old WebSocket JSON format,
+# so pitstop telemetry works unchanged: a JSON array with one "update" per received frame,
+#   [{"type":"update","message_name":"BMS_Status",
+#     "entry":{"signals":[{"name":"Battery_Voltage","value":48.5,"unit":"V"}],
+#              "timestamp":"2026-01-12T14:23:45.123456789+01:00"}}, ...]
+# - every frame from the interval is sent (no downsampling), no size cap, empty interval = no publish
+# - timestamp is Frame.timestamp, RFC 3339 with nanoseconds and local offset
+# - signals carry only name/value/unit (Signal.label is dropped), raw frames are not sent
+# - MQTT QoS 1; while the broker is unreachable at most buffer_batches batches are kept,
+#   the oldest is dropped first
+
+[Unit]
+Description=Perla telemetry uplink (can-bridge -> MQTT -> pitstop)
+# Starts can-bridge and mosquitto too if installed; the uplink reconnects on its own when either restarts
+Wants=perla-can-bridge.service mosquitto.service
+After=perla-can-bridge.service mosquitto.service
+# Never stop restarting
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@USER@
+ExecStart=@BIN@ \
+    -addr @CFG_BRIDGE_ADDR@ \
+    -mqtt-host @CFG_MQTT_HOST@ \
+    -mqtt-port @CFG_MQTT_PORT@ \
+    -topic @CFG_TOPIC@ \
+    -send-interval @CFG_SEND_INTERVAL@ \
+    -buffer-batches @CFG_BUFFER_BATCHES@
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
