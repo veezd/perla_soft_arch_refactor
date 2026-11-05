@@ -86,7 +86,8 @@ type broker struct {
 	transmitted map[uint32]cached
 	seq         uint64
 
-	bufferSize int
+	bufferSize  int
+	droppedGone uint64 // ramki zgubione dla juz rozlaczonych subskrybentow, pod mu
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -119,7 +120,28 @@ func (b *broker) add(peer string) *subscriber {
 func (b *broker) remove(sub *subscriber) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	delete(b.subs, sub)
+	if _, ok := b.subs[sub]; ok {
+		b.droppedGone += sub.dropped.Load()
+		delete(b.subs, sub)
+	}
+}
+
+// brokerStats to migawka do status reportera.
+type brokerStats struct {
+	Subscribers int
+	Dropped     uint64
+}
+
+// stats zwraca liczbe subskrybentow i laczna liczbe ramek zgubionych dla wolnych
+// subskrybentow od startu (rosnaca, takze po ich rozlaczeniu).
+func (b *broker) stats() brokerStats {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := brokerStats{Subscribers: len(b.subs), Dropped: b.droppedGone}
+	for sub := range b.subs {
+		s.Dropped += sub.dropped.Load()
+	}
+	return s
 }
 
 // subscribe ustawia zrodla dla ID (nadpisuje poprzednie) i od razu kolejkuje jedna,

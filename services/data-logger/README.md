@@ -44,7 +44,8 @@ At the current DBC load (~820 frames/s, ~1900 signal values/s) that is about 150
 | PC crash / power loss | Rows are fsynced every `fsync_interval` (default 5 s), so at most that much is lost. On the next start, the leftover `.part` file has its partial last row cut and is renamed to `.csv`. A `.part` file without data rows is removed. |
 | data-logger crash | systemd restarts it after 2 s (`Restart=always`, no start limit). Recovery works as above. |
 | can-bridge down or restarting | The logger keeps reconnecting with backoff (0.5 s → 10 s) and logs a warning about every 5 minutes. Files are not affected. |
-| Disk write error | The logger exits with an error and systemd restarts it. |
+| Disk write error | The logger reports `FAILED`, exits with an error and systemd restarts it. |
+| Writer slower than the bridge | Frames wait in a queue of 4096. When it is full new frames are dropped (counted in `dropped_queue`), the gRPC receive never waits for the disk. |
 | Clean stop (`SIGTERM`) | Buffered frames are written, and the open files are fsynced and renamed to `.csv`. |
 
 After a reconnect, can-bridge first resends the last known frame of every ID with its original timestamp. Those rows are logged again, as agreed, and can be deduplicated downstream.
@@ -56,12 +57,27 @@ Settings live in `perla.yaml` under `services.data-logger` and are filled into t
 | Key | Flag | Default |
 |-----|------|---------|
 | `bridge_addr` | `-addr` | `localhost:50051` |
+| `health_addr` | `-health-addr` | `localhost:50053` (health-monitor) |
 | `data_dir` | `-dir` | `/var/lib/perla/logs` |
 | `fsync_interval` | `-fsync-interval` | `5s` |
 | `rotate_interval` | `-rotate-interval` | `1h` (UTC aligned, ≥ 1m) |
 | `rotate_size_mb` | `-rotate-size-mb` | `512` |
 
-`-log-level debug|info|warn|error` is also available.
+`-log-level debug|info|warn|error` is also available (an invalid value exits with code 2).
+
+## Health and watchdog
+
+`Type=notify`, `WatchdogSec=5`: `READY=1` after the leftover `.part` files are recovered, `WATCHDOG=1`
+while the writer loop iterates (at least once a second). Reported to health-monitor as `data-logger`:
+
+| State | When |
+|-------|------|
+| `OK` | connected to can-bridge |
+| `DEGRADED` | can-bridge disconnected (files are not affected) |
+| `FAILED` | just before exiting on a write error |
+
+Counters: `frames_in`, `rows_raw`, `rows_signals`, `fsyncs`, `rotations`, `recovered_files`, `dropped_queue`;
+gauge `queue_depth`.
 
 ## Run
 

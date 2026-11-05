@@ -45,6 +45,10 @@ type rotatingCSV struct {
 	buf    *bufio.Writer
 	cw     *csv.Writer
 	dirty  bool // sa wiersze nie utrwalone przez fsync
+
+	// opcjonalne, wolane z tej samej goroutine: po udanym fsync i po zamknieciu pliku
+	// z powodu konca okresu albo limitu rozmiaru (nie przy zamykaniu uslugi)
+	onSync, onRotate func()
 }
 
 func newRotatingCSV(root string, kind datafiles.Kind, interval time.Duration, maxSize int64) *rotatingCSV {
@@ -58,7 +62,7 @@ func (w *rotatingCSV) periodOf(now time.Time) time.Time {
 
 func (w *rotatingCSV) write(now time.Time, record []string) error {
 	if w.f != nil && (!w.periodOf(now).Equal(w.period) || w.count.n >= w.maxSize) {
-		if err := w.close(); err != nil {
+		if err := w.rotate(); err != nil {
 			return err
 		}
 	}
@@ -78,7 +82,18 @@ func (w *rotatingCSV) write(now time.Time, record []string) error {
 // zeby archiwizator mogl go zabrac.
 func (w *rotatingCSV) rotateIfDue(now time.Time) error {
 	if w.f != nil && !w.periodOf(now).Equal(w.period) {
-		return w.close()
+		return w.rotate()
+	}
+	return nil
+}
+
+// rotate zamyka plik z powodu rotacji (koniec okresu albo limit rozmiaru).
+func (w *rotatingCSV) rotate() error {
+	if err := w.close(); err != nil {
+		return err
+	}
+	if w.onRotate != nil {
+		w.onRotate()
 	}
 	return nil
 }
@@ -96,6 +111,9 @@ func (w *rotatingCSV) sync() error {
 		return fmt.Errorf("fsync %s: %w", w.path, err)
 	}
 	w.dirty = false
+	if w.onSync != nil {
+		w.onSync()
+	}
 	return nil
 }
 

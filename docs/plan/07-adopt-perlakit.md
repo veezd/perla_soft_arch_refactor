@@ -25,10 +25,10 @@ can-bridge: make the rx path able to tick at least every 1 s even on a silent bu
 (set `SO_RCVTIMEO` or poll with timeout) so the watchdog does not fire on a quiet bus.
 
 ## Steps
-- [ ] For each service: wire, then extend or add a small test where behaviour changed (bridgeclient replacement must keep the existing reconnect semantics; uplink tests must still pass).
-- [ ] Manual check on vcan0: stop health-monitor → all services keep working; start it → all appear OK in its `Watch` (use `grpcurl` or a tiny test client).
-- [ ] Manual check: `kill -STOP $(pidof perla-can-bridge)` → systemd restarts it within ~5 s (watchdog).
-- [ ] Commit `refactor(services): adopt perlakit (status, sdnotify, bridge client, logging)`.
+- [x] For each service: wire, then extend or add a small test where behaviour changed (bridgeclient replacement must keep the existing reconnect semantics; uplink tests must still pass).
+- [ ] _(skipped by the implementing agent: needs task 06 and systemd units; see the Manual checklist scratchpad; unprivileged smoke test with a fake health server passed)_ Manual check on vcan0: stop health-monitor → all services keep working; start it → all appear OK in its `Watch` (use `grpcurl` or a tiny test client).
+- [ ] _(skipped: needs systemd units, no sudo; READY/WATCHDOG pings on a silent bus verified with a fake NOTIFY_SOCKET)_ Manual check: `kill -STOP $(pidof perla-can-bridge)` → systemd restarts it within ~5 s (watchdog).
+- [x] Commit `refactor(services): adopt perlakit (status, sdnotify, bridge client, logging)`.
 
 ## Acceptance
 - `grep -rn "func subscribeForever" services/` returns only `perlakit/bridgeclient`.

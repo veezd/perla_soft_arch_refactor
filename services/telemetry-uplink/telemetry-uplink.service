@@ -24,10 +24,13 @@ After=perla-can-bridge.service mosquitto.service
 StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+Type=notify
+# READY=1 once the MQTT client exists; WATCHDOG=1 while the main loop iterates
+WatchdogSec=5
 User=@USER@
 ExecStart=@BIN@ \
     -addr @CFG_BRIDGE_ADDR@ \
+    -health-addr @CFG_HEALTH_ADDR@ \
     -mqtt-host @CFG_MQTT_HOST@ \
     -mqtt-port @CFG_MQTT_PORT@ \
     -topic @CFG_TOPIC@ \
