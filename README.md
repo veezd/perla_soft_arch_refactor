@@ -61,7 +61,7 @@ The project targets Linux due to its dependency on the SocketCAN kernel subsyste
 ### Build & Test Commands
 
 - **Full Setup / Build**: Run `scripts/setup.sh` (or `scripts/sync.sh`, `scripts/generate.sh`, and `scripts/build.sh`).
-- **Environment & Build Verification**: Run `scripts/check.sh` (checks dependencies, kernel CAN, protobuf breaking changes/lint, and Go compilation).
+- **Environment & Build Verification**: Run `scripts/check.sh` (checks dependencies, kernel CAN, protobuf breaking changes/lint, Go compilation, vet and tests).
 - **Go Tests**: Run `cd services && go test ./...` (requires code generation via `scripts/generate.sh` first).
 - **Python Tests**: Run `uv run pytest` inside `tools/canbus-mock` or `tools/canbus-viewer`.
 

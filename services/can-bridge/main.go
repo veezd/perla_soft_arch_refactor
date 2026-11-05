@@ -14,8 +14,8 @@ import (
 	dbcGen "github.com/Eko-Energia/Perla-main/services/can-bridge/internal/can-dbc-gen"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/canbus"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
-	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/logging"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/server"
+	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/logging"
 
 	canGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1"
 
