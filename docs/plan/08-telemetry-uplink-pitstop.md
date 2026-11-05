@@ -31,5 +31,5 @@ processor must iterate a JSON array (one MQTT message = many `update` objects). 
 is a change in the `telemetry-setup` repo, owned by the pitstop team.
 
 ## Steps
-- [ ] Tests → fail → implement; README; mosquitto script.
+- [x] Tests → fail → implement; README; mosquitto script.
 - [ ] Commit `feat(telemetry-uplink): publish to messages; versioned mosquitto bridge config`.
