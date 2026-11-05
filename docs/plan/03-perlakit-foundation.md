@@ -25,10 +25,10 @@ every service needs, and make `scripts/check.sh` run vet and tests.
 | `bridgeclient` | `Run(ctx, addr string, req *can.v1.SubscribeRequest, handle func(*can.v1.SubscribeResponse)) error` — subscribe forever, backoff 0.5 s → 10 s ×2, reset after 30 s healthy stream, rate-limited warnings, returns only on `ctx` done. `Options{OnConnect, OnDisconnect func()}` for status counters. Port from `data-logger/client.go` (identical in uplink) |
 
 ## Steps
-- [ ] Write the test tables → fail → implement each package.
-- [ ] Switch can-bridge to `perlakit/logging`; delete the old package.
-- [ ] Extend `check.sh`; run it.
-- [ ] Commit `feat(perlakit): foundation packages; check runs go test`.
+- [x] Write the test tables → fail → implement each package.
+- [x] Switch can-bridge to `perlakit/logging`; delete the old package.
+- [x] Extend `check.sh`; run it.
+- [x] Commit `feat(perlakit): foundation packages; check runs go test`.
 
 ## Test cases
 

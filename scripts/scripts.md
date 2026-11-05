@@ -68,11 +68,11 @@ Diagnostyka. Nic nie zmienia, tylko raportuje PASS, WARN lub FAIL. Sprawdza:
 2. narzędzia (`go`, `buf`, `uv`, `yq`, `ip`, `python3`) i poprawność `perla.yaml`,
 3. `can-utils` i `cantool`,
 4. zawartość monorepo: czy `can-db` jest sklonowane, czy jest `main_dbc`, czy są repo zewnętrzne i wygenerowany kod,
-5. `go mod verify`, `go build`, `buf breaking` i `buf lint`.
+5. `go mod verify`, `go build`, `go vet`, `go test`, `buf breaking` i `buf lint`.
 
 Opcje:
 - `--deps-only`: tylko punkty 1–3,
-- `--skip-build`: pomija `go build`,
+- `--skip-build`: pomija `go build`, `go vet` i `go test`,
 - `--skip-breaking`: pomija `buf breaking`,
 - `--strict`: ostrzeżenia też powodują błąd,
 - `-q`: wypisuje tylko problemy.
