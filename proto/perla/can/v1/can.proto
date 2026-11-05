@@ -64,6 +64,10 @@ message Frame {
   repeated Signal signals = 3; // przy Transmit pominiete sygnaly maja wartosc domyslna z DBC
   bytes raw_data = 4; // tylko odbior, ignorowane przy Transmit
   google.protobuf.Timestamp timestamp = 5; // czas odebrania przez can-bridge, ignorowane przy Transmit
+  // CLOCK_MONOTONIC [ns] w chwili odebrania ramki (wspolny dla wszystkich procesow od startu systemu,
+  // wiec klient porownuje go z wlasnym clock_gettime). Do liczenia wieku i odstepow, bo timestamp
+  // (czas scienny) moze skakac. 0 gdy nieznany, m.in. w TransmitRequest.
+  int64 received_mono_ns = 6;
 }
 
 message Signal {

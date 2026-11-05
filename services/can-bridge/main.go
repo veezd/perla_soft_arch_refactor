@@ -68,11 +68,11 @@ func run(ifName, addr string) error {
 
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		return bus.Receive(ctx, func(f can.Frame, receivedAt time.Time, local bool) {
+		return bus.Receive(ctx, func(f can.Frame, receivedAt time.Time, receivedMonoNs int64, local bool) {
 			if f.IsRemote {
 				return // ramki RTR nie niosa sygnalow
 			}
-			decoded, err := frameCodec.Decode(f, receivedAt)
+			decoded, err := frameCodec.Decode(f, receivedAt, receivedMonoNs)
 			if err != nil {
 				// ramki spoza DBC sa na magistrali normalne, nie zasmiecamy journala
 				if !errors.Is(err, codec.ErrUnknownFrame) {

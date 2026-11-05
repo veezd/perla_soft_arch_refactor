@@ -34,10 +34,10 @@ monotonic receive time, bring `can0` up automatically, and add tag-based rollbac
 | `[Install] WantedBy` | `perla.target` |
 
 ## Steps
-- [ ] Tests for codec mono field and signal-less frames (table) → fail → implement.
-- [ ] Unit + scripts changes; `scripts/services.sh install can-bridge` on a dev box with vcan0 works; `systemctl status perla-can-bridge` active.
-- [ ] `scripts/check.sh` (buf breaking passes: additive field).
-- [ ] Commit `feat(can-bridge): monotonic receive time and systemd deployment`.
+- [x] Tests for codec mono field and signal-less frames (table) → fail → implement.
+- [x] Unit + scripts changes; rendering/install verified in temp dirs (`scripts/tests/deploy_test.sh`, `systemd-analyze verify`); the real `services.sh install` / `systemctl status` need root, see the Manual checklist scratchpad.
+- [x] `scripts/check.sh` (buf breaking passes: additive field).
+- [x] Commit `feat(can-bridge): monotonic receive time and systemd deployment`.
 
 ## Test cases
 

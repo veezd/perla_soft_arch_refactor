@@ -17,6 +17,11 @@ can:
 # Settings of systemd services, filled into services/<name>/<name>.{service,timer}
 # as @CFG_<KEY>@ by scripts/services.sh install (re-run install after changing them).
 services:
+  can-bridge:
+    # gRPC listen address (interface comes from can.interface)
+    addr: localhost:50051
+    # debug|info|warn|error
+    log_level: info
   telemetry-uplink:
     # can-bridge gRPC address
     bridge_addr: localhost:50051

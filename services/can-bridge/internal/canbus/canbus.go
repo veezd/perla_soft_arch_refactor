@@ -67,8 +67,8 @@ func openRaw(ifName string) (*os.File, error) {
 
 // Receive blokuje i wywoluje handle dla kazdej odebranej ramki az do anulowania ctx
 // (zwraca nil) albo bledu gniazda, np. interfejs down (zwraca blad). local jest true
-// dla ramek nadanych z tego hosta.
-func (b *Bus) Receive(ctx context.Context, handle func(f can.Frame, receivedAt time.Time, local bool)) error {
+// dla ramek nadanych z tego hosta. receivedMonoNs to CLOCK_MONOTONIC zdjety zaraz po Recvmsg.
+func (b *Bus) Receive(ctx context.Context, handle func(f can.Frame, receivedAt time.Time, receivedMonoNs int64, local bool)) error {
 	stop := context.AfterFunc(ctx, func() { b.rx.Close() }) // odblokowuje Read
 	defer stop()
 
@@ -76,15 +76,25 @@ func (b *Bus) Receive(ctx context.Context, handle func(f can.Frame, receivedAt t
 	for {
 		var n, flags int
 		var recvErr error
+		var mono unix.Timespec
+		var monoErr error
 		err := b.rxConn.Read(func(fd uintptr) bool {
 			n, _, flags, _, recvErr = unix.Recvmsg(int(fd), buf, nil, 0)
-			return !errors.Is(recvErr, unix.EAGAIN)
+			if errors.Is(recvErr, unix.EAGAIN) {
+				return false
+			}
+			// zaraz po Recvmsg, zeby czas jak najmniej odbiegal od chwili odbioru
+			monoErr = unix.ClockGettime(unix.CLOCK_MONOTONIC, &mono)
+			return true
 		})
 		if ctx.Err() != nil {
 			return nil
 		}
 		if err == nil {
 			err = recvErr
+		}
+		if err == nil {
+			err = monoErr
 		}
 		if err != nil {
 			return fmt.Errorf("receive: %w", err)
@@ -94,7 +104,7 @@ func (b *Bus) Receive(ctx context.Context, handle func(f can.Frame, receivedAt t
 		if !ok {
 			continue
 		}
-		handle(f, time.Now(), flags&unix.MSG_DONTROUTE != 0)
+		handle(f, time.Now(), mono.Nano(), flags&unix.MSG_DONTROUTE != 0)
 	}
 }
 

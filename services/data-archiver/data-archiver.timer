@@ -3,6 +3,7 @@
 
 [Unit]
 Description=Run Perla data archiver every @CFG_WINDOW@
+PartOf=perla.target
 
 [Timer]
 # Shortly after boot (catches up when the PC was off), then every window after the last run
@@ -11,4 +12,4 @@ OnUnitActiveSec=@CFG_WINDOW@
 AccuracySec=1min
 
 [Install]
-WantedBy=timers.target
+WantedBy=perla.target

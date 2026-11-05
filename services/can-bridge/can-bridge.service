@@ -1,19 +1,27 @@
 # Template, installed by scripts/services.sh as /etc/systemd/system/perla-can-bridge.service.
-# @BIN@, @CAN_IFACE@ and @USER@ are filled in on install.
+# @BIN@, @CAN_IFACE@, @USER@ and @CFG_*@ (services.can-bridge.* in perla.yaml) are filled in on install.
 # The CAN interface itself is set up by systemd-networkd (scripts/can.sh install).
+#
+# No capabilities needed: AF_CAN raw sockets work unprivileged on Raspberry Pi OS.
+# If a target kernel ever demands it, add AmbientCapabilities=CAP_NET_RAW here.
 
 [Unit]
 Description=Perla CAN bridge (SocketCAN <-> gRPC)
-After=network.target systemd-networkd.service
+PartOf=perla.target
+# Ordering only (no Wants): the bridge retries on its own while the adapter is missing
+After=sys-subsystem-net-devices-@CAN_IFACE@.device network.target
 # Never stop retrying (e.g. while the CAN adapter is unplugged)
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 User=@USER@
-ExecStart=@BIN@ -i @CAN_IFACE@ -addr localhost:50051 -log-level info
+ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -log-level @CFG_LOG_LEVEL@
 Restart=always
-RestartSec=2
+RestartSec=1
+# Critical path of the whole system: wins CPU over the other services
+Nice=-10
+CPUWeight=1000
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=perla.target
