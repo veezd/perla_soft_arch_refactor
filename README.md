@@ -3,6 +3,10 @@
 Monorepo for Perla vehicle software. Settings for the repo scripts live in
 [perla.yaml](perla.yaml); put per-machine overrides in `perla.local.yaml` (ignored).
 
+Architecture, decisions and the implementation plan: [docs/architecture.md](docs/architecture.md)
+(start here), [docs/adr/](docs/adr/), [docs/plan/](docs/plan/). Acceptance on the car:
+[docs/car-checklist.md](docs/car-checklist.md).
+
 ## Layout
 
 | Path | Contents | In git |
@@ -11,7 +15,9 @@ Monorepo for Perla vehicle software. Settings for the repo scripts live in
 | `proto/` | Protobuf definitions, source for `buf generate` | yes |
 | `scripts/` | Bash scripts for operating the monorepo (setup, update, generate, check) | yes |
 | `services/` | Background services run as systemd units | yes |
-| `tools/` | Tools for manual testing and analysis | yes |
+| `tools/` | Tools for manual testing, analysis and the integration test | yes |
+| `docs/` | Architecture, ADRs, implementation plan, car checklist | yes |
+| `deploy/` | systemd target and networkd config, mosquitto bridge config | yes |
 | `services/*_ext/`, `tools/*_ext/` | External repos listed under `external` in `perla.yaml` | no |
 
 ## Requirements
@@ -63,7 +69,8 @@ The project targets Linux due to its dependency on the SocketCAN kernel subsyste
 - **Full Setup / Build**: Run `scripts/setup.sh` (or `scripts/sync.sh`, `scripts/generate.sh`, and `scripts/build.sh`).
 - **Environment & Build Verification**: Run `scripts/check.sh` (checks dependencies, kernel CAN, protobuf breaking changes/lint, Go compilation, vet and tests).
 - **Go Tests**: Run `cd services && go test ./...` (requires code generation via `scripts/generate.sh` first). `go test -tags integration ./telemetry-uplink/...` adds the MQTT tests against a real `mosquitto` binary (run by `scripts/check.sh` when it is installed).
-- **Python Tests**: Run `uv run pytest` inside `tools/canbus-mock` or `tools/canbus-viewer`.
+- **Python Tests**: Run `uv run pytest` inside `tools/canbus-mock`, `tools/canbus-viewer` or `tools/itest`.
+- **Full-stack integration test**: `scripts/itest.sh` (or `scripts/check.sh --itest`) starts can-bridge, health-monitor, vehicle-state, data-logger and, when `mosquitto` is installed, telemetry-uplink on `vcan0` with temp directories, feeds frames and checks 11 scenarios (plan task 19). Needs `scripts/can.sh up vcan0`, generated code and `uv`; it is not part of the default `check.sh` run.
 
 ## Scripts
 
@@ -73,7 +80,8 @@ Need bash, git and [mikefarah/yq](https://github.com/mikefarah/yq) v4. Run `scri
 |--------|---------|
 | `setup.sh [--can] [--services]` | First-time setup: check, sync, generate, deps, build (optionally CAN networkd config and service install) |
 | `update.sh [--services] [--ref <tag\|commit>]` | `git pull --ff-only` (or detached checkout of a tag/commit for rollback), then sync, generate, deps, build (optionally reinstall installed services) |
-| `check.sh` | Verify dependencies, CAN, monorepo content and build health |
+| `check.sh [--itest]` | Verify dependencies, CAN, monorepo content and build health; `--itest` also runs the integration test (needs `vcan0` up) |
+| `itest.sh [--build] [--keep] [--only N,N]` | Full-stack integration test on `vcan0`, no systemd, nothing outside temp dirs (see `scripts/scripts.md`) |
 | `sync.sh` | Clone/fast-forward `can-db/` and external repos; repos with local changes are skipped |
 | `generate.sh` | Generate gRPC code and DBC bindings |
 | `build.sh [name…]` | Build Go services into `build/` |
@@ -91,9 +99,18 @@ Service unit templates may use `@BIN@`, `@CAN_IFACE@`, `@USER@` and `@CFG_<KEY>@
 |---------|---------|
 | [can-bridge](services/can-bridge/README.md) | SocketCAN ⇄ gRPC bridge, decodes frames with the DBC, stamps wall and monotonic receive time |
 | [health-monitor](services/health-monitor/README.md) | Collects status reports from every service and system metrics (CPU temperature, power, memory, disk, `can0`, clock); streams `SystemHealth` with driver warnings |
+| [vehicle-state](services/vehicle-state/README.md) | Computes speed, odometer, battery, energy, faults, vehicle status and display state from bridge frames in one event loop of pure cores; streams them on gRPC (`Subscribe`, latest value cached) |
 | [data-logger](services/data-logger/README.md) | Logs every bridge frame to hourly CSV files (raw frames + decoded signals) |
 | [data-archiver](services/data-archiver/README.md) | Every 4 h (timer) merges closed CSV logs into sorted, zstd Parquet files |
 | [telemetry-uplink](services/telemetry-uplink/README.md) | Batches every bridge frame as one JSON array every 500 ms and publishes it (QoS 1, topic `messages`) to the local mosquitto broker, which bridges it to pitstop (`deploy/mosquitto/`) |
+
+## Tools
+
+| Tool | Purpose |
+|------|---------|
+| [canbus-mock](tools/canbus-mock/README.md) | Mock CAN bus: transmits generated or replayed raw frames on a SocketCAN interface (PySide6 GUI) |
+| [canbus-viewer](tools/canbus-viewer/README.md) | Live viewer of the traffic seen by `can-bridge`, an ordinary gRPC client (PySide6 GUI) |
+| [itest](tools/itest/README.md) | Frame feeder (raw `AF_CAN`, `vcan*` only) and gRPC assertion client used by `scripts/itest.sh` |
 
 ## Generated code
 

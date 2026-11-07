@@ -75,8 +75,14 @@ Opcje:
 - `--deps-only`: tylko punkty 1–3,
 - `--skip-build`: pomija `go build`, `go vet` i `go test`,
 - `--skip-breaking`: pomija `buf breaking`,
+- `--itest`: dodatkowo uruchamia test integracyjny `itest.sh --build` (wymaga podniesionego `vcan0`, nie jest domyślny),
 - `--strict`: ostrzeżenia też powodują błąd,
 - `-q`: wypisuje tylko problemy.
+
+### `itest.sh [--build] [--keep] [--only N,N]`
+Test integracyjny całego stosu na wirtualnym CAN (`vcan0`, bez systemd, bez dotykania `/var/lib/perla`). Startuje z `build/` `can-bridge`, `health-monitor`, `vehicle-state` (z tymczasowym `-state-dir` i zasianym `odometer.json`), `data-logger` i, jeśli jest zainstalowany `mosquitto`, `telemetry-uplink` z tymczasowym brokerem. Na wolnych portach, w losowej kolejności startu (wypisanej, `ITEST_ORDER` ją powtarza). Potem karmi magistralę ramkami (`tools/itest`) i sprawdza 11 scenariuszy z `docs/plan/19-integration-and-acceptance.md`: zimny start, prędkość i przebieg, zanik ramek, bateria JK, usterka `MPPT_NODE`, zabicie `vehicle-state` i `can-bridge`, pliki loggera, publikacja na `messages`, `SIGKILL` zaraz po zapisie przebiegu. Na koniec zatrzymuje wszystkie procesy i usuwa katalog tymczasowy (przy błędzie albo z `--keep` zostaje, ze ścieżką w komunikacie).
+
+Wymaga: `vcan0` (`scripts/can.sh up vcan0`), wygenerowanego kodu (`generate.sh`), zbudowanych binarek (`build.sh` albo `--build`), `uv` i `python3`. Ramki są wysyłane wyłącznie na interfejsy `vcan*`, a drugi równoległy przebieg na tym samym interfejsie jest odrzucany (lock). `--only 2,3` uruchamia wybrane scenariusze (zimny start liczy się zawsze). Szczegóły i zmienne `ITEST_*`: `itest.sh --help`.
 
 ### `sync.sh`
 Klonuje lub aktualizuje `can-db/` oraz każde repo z listy `external`, ustawiając je na skonfigurowany `ref`. Gałęzie są aktualizowane tylko przez fast-forward. **Nigdy nie nadpisuje twojej pracy.** Repo z lokalnymi zmianami albo z rozjechaną historią jest pomijane z ostrzeżeniem, a skrypt kończy się kodem 1. Foldery `*_ext`, których nie ma już w konfiguracji, są tylko zgłaszane, nie usuwane.

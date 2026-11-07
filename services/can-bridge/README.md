@@ -4,6 +4,14 @@ The only process that touches the CAN bus (ADR 0001). Reads SocketCAN frames, de
 them with the DBC and serves them over gRPC (`can.v1.CanBridgeService`); `Transmit`
 encodes a frame and writes it to the bus. API semantics: `docs/architecture.md` §5.1.
 
+## Subscribe
+
+`add{ids, sources}` with an **empty `ids` list subscribes to every DBC message ID** (a client
+that wants only some frames lists them; vehicle-state sends `remove{}` instead of an empty `add`
+when it has none). IDs not in the DBC are ignored with a warning. Every `add` first delivers the
+latest cached frame of each added ID (original timestamps), then live frames; `remove{ids}`
+unsubscribes.
+
 ## Timestamps
 
 Every received frame carries two receive times, both taken in the receive loop right

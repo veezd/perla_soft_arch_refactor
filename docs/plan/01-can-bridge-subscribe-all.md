@@ -22,10 +22,10 @@ IDs, so `data-logger` and `telemetry-uplink` (both send `Add{Subscription{}}`, s
   an empty list stays a no-op.
 
 ## Steps
-- [ ] Write the tests below; run `go test ./can-bridge/...` from `services/`; confirm the new ones fail.
-- [ ] Implement.
-- [ ] Run tests, then `scripts/check.sh`.
-- [ ] Commit `fix(can-bridge): empty subscription means all DBC frames`.
+- [x] Write the tests below; run `go test ./can-bridge/...` from `services/`; confirm the new ones fail.
+- [x] Implement.
+- [x] Run tests, then `scripts/check.sh`.
+- [x] Commit `fix(can-bridge): empty subscription means all DBC frames` (merged as a035e81 "fix canbridge: empty subscription = every frame").
 
 ## Test cases
 

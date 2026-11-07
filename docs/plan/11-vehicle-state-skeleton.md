@@ -66,5 +66,5 @@ core/core.go
 | 7 | SIGTERM (ctx cancel) | cores' `Shutdown` hooks called before exit (needed by odometer) |
 
 ## Steps
-- [ ] Tests → fail → implement; README; unit; perla.yaml.
-- [ ] Commit `feat(vehicle-state): service skeleton with streaming state server`.
+- [x] Tests → fail → implement; README; unit; perla.yaml.
+- [x] Commit `feat(vehicle-state): service skeleton with streaming state server`.

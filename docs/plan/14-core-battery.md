@@ -53,4 +53,4 @@ must be positive. If it is not, flip the default and record the finding in the R
 | 9 | flags 0xBF (all but bit 6) | stale=false |
 
 ## Steps
-- [ ] Tests → fail → implement → wire → commit `feat(vehicle-state): battery core`.
+- [x] Tests → fail → implement → wire → commit `feat(vehicle-state): battery core`.

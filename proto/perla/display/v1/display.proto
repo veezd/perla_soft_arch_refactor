@@ -17,7 +17,8 @@ message DisplayState {
   OdometerView odometer = 7;
   FaultsView faults = 8;
   SystemView system = 9;
-} // topic display/state
+  common.v1.Freshness gear_freshness = 10;
+}
 
 message SpeedView {
   double speed_kmh = 1;

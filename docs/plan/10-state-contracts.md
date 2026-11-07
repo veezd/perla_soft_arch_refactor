@@ -55,8 +55,8 @@ message StateUpdate {
 ```
 
 ## Steps
-- [ ] Edit protos; `buf lint` clean; `scripts/generate.sh`; build passes.
-- [ ] Commit `feat(proto): state.v1 service; align domain protos with DBC (one-time breaking cleanup)`.
+- [x] Edit protos; `buf lint` clean; `scripts/generate.sh`; build passes.
+- [x] Commit `feat(proto): state.v1 service; align domain protos with DBC (one-time breaking cleanup)`.
 
 ## Acceptance
 - `buf lint` passes with STANDARD; Python stubs generate (`tools/grpc-gen/state/v1/…`).

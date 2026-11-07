@@ -46,6 +46,6 @@ for the car, and leave the docs matching the code.
 6. Unplug CAN adapter: warning „Brak danych z magistrali CAN”; replug: recovers without intervention.
 
 ## Steps
-- [ ] Write `itest.sh` + feeder/assert client; run until green.
-- [ ] Write checklist; refresh READMEs and `docs/architecture.md` §4 status column (all "exists").
-- [ ] Commit `test: full-stack integration on vcan; docs: car checklist`.
+- [x] Write `itest.sh` + feeder/assert client; run until green.
+- [x] Write checklist; refresh READMEs and `docs/architecture.md` §4 status column (all "exists").
+- [x] Commit `test: full-stack integration on vcan; docs: car checklist`.

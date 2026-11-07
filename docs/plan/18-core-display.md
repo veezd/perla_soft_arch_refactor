@@ -53,4 +53,4 @@ Counter `coalesced`.
 - health-monitor never connected ⇒ system MISSING; lights still FRESH while frames flow.
 
 ## Steps
-- [ ] Tests → fail → implement → wire → commit `feat(vehicle-state): display state core`.
+- [x] Tests → fail → implement → wire → commit `feat(vehicle-state): display state core`.

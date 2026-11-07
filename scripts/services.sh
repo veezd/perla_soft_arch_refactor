@@ -13,6 +13,7 @@
 #   @BIN@        /usr/local/bin/perla-<name>
 #   @CAN_IFACE@  can.interface from perla.yaml
 #   @USER@       the user who ran the script (SUDO_USER when run with sudo)
+#   @REPO@       the repository root (for files shipped in the repo, e.g. @REPO@/can-db/errors.csv)
 #   @CFG_<KEY>@  services.<name>.<key> from perla.yaml, key upper-cased with - → _
 #                (e.g. services.data-logger.fsync_interval → @CFG_FSYNC_INTERVAL@)
 # ==============================================================================
@@ -72,10 +73,12 @@ has_timer() { [ -f "$UNIT_DIR/$(timer_of "$1")" ]; }
 
 # render <template> <name> <output>: fills in every placeholder, fails on unknown @CFG_*@
 render() {
-    local template="$1" name="$2" out="$3" key value placeholder
+    local template="$1" name="$2" out="$3" key value placeholder repo
+    repo="$(sed 's/[\\|&]/\\&/g' <<<"$ROOT_DIR")" # escape for sed replacement
     sed -e "s|@BIN@|$BIN_DIR/perla-$name|g" \
         -e "s|@CAN_IFACE@|$CAN_IFACE|g" \
         -e "s|@USER@|$SERVICE_USER|g" \
+        -e "s|@REPO@|$repo|g" \
         "$template" >"$out"
 
     while IFS='=' read -r key value; do

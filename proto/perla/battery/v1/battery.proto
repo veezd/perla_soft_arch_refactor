@@ -13,22 +13,26 @@ message BatteryPack {
   bool stale = 6; // true gdy ostatnia ramka byla niewiarygodna (blad JK)
   StaleReason stale_reason = 7;
   uint32 status_flags = 8; // statusflags do diagnostyki
-} // topic battery/pack
+  optional double soh_pct = 9; // state of health z BMS_JK (BMSMaster_JK_SOH)
+}
 
 enum StaleReason {
-  STALE_REASON_STALE_RSN_UNSPECIFIED = 0;
+  STALE_REASON_UNSPECIFIED = 0;
   STALE_REASON_JK_COMM_ERROR = 1;
   STALE_REASON_INVALID_VOLTAGE = 2;
   STALE_REASON_SIGNAL_MISSING = 3;
   STALE_REASON_NO_FRESH_FRAME = 4;
 }
 
-message EnergyWindow { // To ogolnie bedzie pewnie do przepisania, vibe slop klasa pisana na kolanie
+// Okno energii; pola odpowiadaja EnergyMessage z rpi_utilities. Wartosci sa surowe
+// (niezaokraglone): zaokraglanie nalezy do klienta. Liczy rdzen energy z probek BatteryPack
+// (stale=false) i przebiegu z Odometer; header.source_* to ostatnia przyjeta probka mocy.
+message EnergyWindow {
   common.v1.Header header = 1;
-  double avg_power_kw = 2;
-  optional double consumption_kwh_per_km = 3;
-  double energy_kwh = 4;
-  double distance_km = 5;
-  double interval_s = 6;
-  double coverage = 7;
-} // topic energy/window
+  double avg_power_kw = 2; // srednia moc w oknie [kW] = energia / czas POKRYTY danymi; + pobor, - ladowanie
+  optional double consumption_kwh_per_km = 3; // [kWh/km], brak gdy dystans w oknie < -energy-min-distance-km (domyslnie 0.01 km)
+  double energy_kwh = 4; // energia netto w oknie [kWh]; ujemna, gdy wiecej wchodzi (MPPT, rekuperacja) niz wychodzi
+  double distance_km = 5; // dystans przejechany w oknie [km], bez przerw w danych
+  double interval_s = 6; // nastawiona dlugosc okna [s] (-energy-interval), stala; pokryta jego czesc to coverage * interval_s
+  double coverage = 7; // czesc okna pokryta probkami: min(1, czas pokryty / interval_s), 0..1; mniej po starcie i przerwach
+}

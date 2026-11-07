@@ -51,7 +51,7 @@ For each `Speed` (from the speed core):
 | 13 | SIGTERM with 0.03 km unpersisted | written on shutdown |
 
 ## Steps
-- [ ] Tests → fail → implement core, persistence, admin modes → wire → commit `feat(vehicle-state): odometer core with safe persistence`.
+- [x] Tests → fail → implement core, persistence, admin modes → wire → commit `feat(vehicle-state): odometer core with safe persistence`.
 
 ## Car migration note
 Before first start on the car: stop the old `rpi_utilities`, run

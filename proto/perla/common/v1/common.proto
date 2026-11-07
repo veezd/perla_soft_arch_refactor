@@ -3,12 +3,18 @@ syntax = "proto3";
 package common.v1;
 
 message Header {
-  string service = 1; // nazwa uslugi publikujacej
-  uint64 seq = 2; // licznik wyslanych wiado, luka = zgubiona, spadek = restart nadawcy
+  // Name of the producing service (e.g. "vehicle-state").
+  string service = 1;
+  // Per (producer, kind) counter, starts from 1 at process start. A gap means lost
+  // messages, a drop means the producer restarted.
+  uint64 seq = 2;
+  // Publish time: wall clock and CLOCK_MONOTONIC of the producer.
   int64 published_unix_ns = 3;
   int64 published_mono_ns = 4;
-  int64 source_unix_ns = 5; // czas odebrania przez can-bridge, pole timestamp
-  int64 source_mono_ns = 6; // czas odebrania danych w can-gateaway
+  // Frame.timestamp (wall clock) of the newest CAN frame the value was computed from.
+  int64 source_unix_ns = 5;
+  // received_mono_ns (CLOCK_MONOTONIC) of that same frame.
+  int64 source_mono_ns = 6;
 }
 
 enum Freshness {

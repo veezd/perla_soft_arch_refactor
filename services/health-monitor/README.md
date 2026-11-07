@@ -15,7 +15,8 @@ It never restarts anything: hangs are caught by the systemd watchdog of each uni
 | `Watch(WatchRequest) returns (stream SystemHealth)` | The latest `SystemHealth` right after connecting, then every evaluation: at once on a state change or a stream start/end, otherwise every 1 s. A slow client only ever gets the newest message (`perlakit/grpcserve` broker, single cached key) |
 
 `SystemHealth.header.service` is `health-monitor`, `header.seq` increases by 1 per
-evaluation. health-monitor reports itself in-process (no RPC): it appears in `services`
+evaluation. Its consumer is vehicle-state: the display core reads every `SystemHealth` from `Watch`
+(system warnings, `overall`, `data_link_ok`). health-monitor reports itself in-process (no RPC): it appears in `services`
 as `health-monitor`, `OFFLINE` after the heartbeat timeout if its sampling loop stalls.
 
 ## Service state
