@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
@@ -31,6 +32,20 @@ type CanBridgeServer struct {
 	codec  *codec.Codec
 	tx     Transmitter
 	broker *broker
+
+	transmitted atomic.Uint64
+}
+
+// Stats to migawka liczb dla status reportera.
+type Stats struct {
+	Subscribers int    // aktywne strumienie Subscribe
+	Transmitted uint64 // ramki zapisane na magistrale przez Transmit
+	Dropped     uint64 // ramki zgubione dla wolnych subskrybentow (suma, rosnaca)
+}
+
+func (s *CanBridgeServer) Stats() Stats {
+	b := s.broker.stats()
+	return Stats{Subscribers: b.Subscribers, Transmitted: s.transmitted.Load(), Dropped: b.Dropped}
 }
 
 func NewServer(c *codec.Codec, tx Transmitter) *CanBridgeServer {
@@ -134,6 +149,7 @@ func (s *CanBridgeServer) Transmit(ctx context.Context, req *canGrpc.TransmitReq
 		slog.Error("transmit failed", "peer", peerAddr(ctx), "frame", f.String(), "err", err)
 		return nil, status.Errorf(codes.Unavailable, "transmit frame 0x%X: %v", f.ID, err)
 	}
+	s.transmitted.Add(1)
 	return &canGrpc.TransmitResponse{}, nil
 }
 

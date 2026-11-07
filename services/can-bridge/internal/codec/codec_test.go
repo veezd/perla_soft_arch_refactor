@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	dbcGen "github.com/Eko-Energia/Perla-main/services/can-bridge/internal/can-dbc-gen"
 	canGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1"
+	dbcGen "github.com/Eko-Energia/Perla-main/services/internal/candb/gen"
 
 	"go.einride.tech/can"
 	"go.einride.tech/can/pkg/descriptor"
@@ -79,7 +79,7 @@ func TestDecodeRoundTrip(t *testing.T) {
 	}
 
 	at := time.Unix(1700000000, 0)
-	decoded, err := c.Decode(f, at)
+	decoded, err := c.Decode(f, at, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,52 @@ func TestIDsSorted(t *testing.T) {
 func TestDecodeUnknown(t *testing.T) {
 	f, _ := newCodec().Encode(&canGrpc.Frame{Id: dbcGen.Messages().Dashboard_Control.ID})
 	f.ID = 0x7FF
-	if _, err := newCodec().Decode(f, time.Now()); !errors.Is(err, ErrUnknownFrame) {
+	if _, err := newCodec().Decode(f, time.Now(), 0); !errors.Is(err, ErrUnknownFrame) {
 		t.Fatalf("Decode() err = %v, want ErrUnknownFrame", err)
+	}
+}
+
+// received_mono_ns jest przepisywany bez zmian, a timestamp zostaje czasem sciennym.
+func TestDecodeMonotonicTime(t *testing.T) {
+	c := newCodec()
+	f, err := c.Encode(&canGrpc.Frame{Id: dbcGen.Messages().Dashboard_Control.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wall := time.Unix(1700000000, 42)
+	decoded, err := c.Decode(f, wall, 123456789)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.GetReceivedMonoNs() != 123456789 {
+		t.Errorf("received_mono_ns = %d, want 123456789", decoded.GetReceivedMonoNs())
+	}
+	if !decoded.GetTimestamp().AsTime().Equal(wall) {
+		t.Errorf("timestamp = %v, want %v", decoded.GetTimestamp().AsTime(), wall)
+	}
+}
+
+// Wiadomosci bez sygnalow w DBC (wszystkie *_NODE) maja trafiac do klientow z pustym
+// signals i danymi w raw_data.
+func TestDecodeMessageWithoutSignals(t *testing.T) {
+	desc := dbcGen.Messages().MPPT_NODE
+	if len(desc.Signals) != 0 {
+		t.Fatalf("test assumes %s has no signals, DBC has %d", desc.Name, len(desc.Signals))
+	}
+	f := can.Frame{ID: desc.ID, Length: desc.Length, IsExtended: desc.IsExtended, Data: can.Data{1, 2, 3, 4, 5, 6, 7, 8}}
+
+	decoded, err := newCodec().Decode(f, time.Unix(1700000000, 0), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.GetName() != desc.Name || decoded.GetId() != desc.ID {
+		t.Errorf("header = %d %q, want %d %q", decoded.GetId(), decoded.GetName(), desc.ID, desc.Name)
+	}
+	if len(decoded.GetSignals()) != 0 {
+		t.Errorf("signals = %v, want none", decoded.GetSignals())
+	}
+	if want := []byte{1, 2, 3, 4, 5, 6, 7, 8}; !slices.Equal(decoded.GetRawData(), want) {
+		t.Errorf("raw_data = %v, want %v", decoded.GetRawData(), want)
 	}
 }

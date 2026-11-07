@@ -18,6 +18,7 @@ Skrypty czytają ustawienia z `perla.yaml` w katalogu głównym:
 | `can.interface` | Interfejs CAN, np. `vcan0` (wirtualny) albo `can0` (prawdziwy adapter) |
 | `can.bitrate` | Bitrate, używany tylko dla prawdziwego adaptera |
 | `external` | Lista zewnętrznych repo (`name`, `kind: tool\|service`, `repo`, `ref`) |
+| `mosquitto.pitstop_addr` | Adres `host:port` brokera pitstopu, używany tylko przez `mosquitto.sh` (puste = `install` odmawia; ustaw w `perla.local.yaml`) |
 | `services.<nazwa>.<klucz>` | Ustawienia serwisu systemd, wstawiane do jego szablonu jako `@CFG_<KLUCZ>@` przy `services.sh install` |
 
 Repo z `external` trafiają do `tools/<name>_ext` albo `services/<name>_ext` i są ignorowane przez gita. Skrypty tylko je klonują, niczego w nich nie budują.
@@ -57,8 +58,10 @@ Pierwsza konfiguracja repo. Można go uruchamiać wielokrotnie. Kolejno:
 
 Opcja `--can` dodatkowo instaluje konfigurację systemd-networkd dla CAN (`can.sh install`), więc interfejsy są podnoszone od razu i przy każdym starcie. Opcja `--services` instaluje serwisy systemd. Obie wymagają sudo.
 
-### `update.sh [--services]`
+### `update.sh [--services] [--ref <tag|commit>]`
 Codzienna aktualizacja. Robi `git pull --ff-only`, a potem to samo co `setup.sh`: sync, generowanie, zależności i budowanie. Jeśli masz niezacommitowane zmiany, pomija `git pull` (z ostrzeżeniem). Jeśli gałąź się rozjechała z remote, przerywa i trzeba to rozwiązać ręcznie. Opcja `--services` przeinstalowuje i restartuje **już zainstalowane** serwisy.
+
+Opcja `--ref` służy do wycofania wersji (rollback): zamiast `git pull` robi `git fetch --tags` i `git checkout --detach <tag|commit>`, a potem te same kroki co zwykle. Nieznany ref albo niezacommitowane zmiany przerywają skrypt, zanim cokolwiek się zmieni (przed sync, generowaniem i budowaniem). Na odłączonym HEAD (po `--ref`) zwykłe `update.sh` odmawia z podpowiedzią `git switch main`, żeby wrócić do śledzenia gałęzi.
 
 ### `check.sh [opcje]`
 Diagnostyka. Nic nie zmienia, tylko raportuje PASS, WARN lub FAIL. Sprawdza:
@@ -66,11 +69,11 @@ Diagnostyka. Nic nie zmienia, tylko raportuje PASS, WARN lub FAIL. Sprawdza:
 2. narzędzia (`go`, `buf`, `uv`, `yq`, `ip`, `python3`) i poprawność `perla.yaml`,
 3. `can-utils` i `cantool`,
 4. zawartość monorepo: czy `can-db` jest sklonowane, czy jest `main_dbc`, czy są repo zewnętrzne i wygenerowany kod,
-5. `go mod verify`, `go build`, `buf breaking` i `buf lint`.
+5. `go mod verify`, `go build`, `go vet`, `go test`, test integracyjny MQTT telemetry-uplink (`-tags integration`, tylko gdy jest binarka `mosquitto`, inaczej ostrzeżenie), `buf breaking` i `buf lint`.
 
 Opcje:
 - `--deps-only`: tylko punkty 1–3,
-- `--skip-build`: pomija `go build`,
+- `--skip-build`: pomija `go build`, `go vet` i `go test`,
 - `--skip-breaking`: pomija `buf breaking`,
 - `--strict`: ostrzeżenia też powodują błąd,
 - `-q`: wypisuje tylko problemy.
@@ -82,23 +85,25 @@ Klonuje lub aktualizuje `can-db/` oraz każde repo z listy `external`, ustawiaj�
 Generuje kod, który **nigdy nie jest commitowany**:
 - `services/grpc-gen/`: kod Go z `proto/` (buf),
 - `tools/grpc-gen/`: kod Python z `proto/` (buf, razem z `*_pb2_grpc.py`),
-- `services/can-bridge/internal/can-dbc-gen/*.dbc.go`: kod Go do kodowania i dekodowania ramek, generowany tylko z `can-db/<main_dbc>` (einride `cantool`).
+- `services/internal/candb/gen/*.dbc.go` (pakiet `candbgen`, wspolny dla wszystkich serwisow przez `services/internal/candb`): kod Go do kodowania i dekodowania ramek, generowany tylko z `can-db/<main_dbc>` (einride `cantool`).
 
 Uruchom po każdej zmianie w `proto/` lub w DBC. Bez sklonowanego `can-db` kończy się błędem.
 
 ### `build.sh [nazwa…]`
-Kompiluje serwisy Go do `build/<nazwa>`. Bez argumentów buduje każdy `services/<nazwa>/` z pakietem `main`, z pominięciem `*_ext` i `grpc-gen`. Wymaga wcześniej uruchomionego `generate.sh`.
+Kompiluje serwisy Go do `build/<nazwa>`. Bez argumentów buduje każdy `services/<nazwa>/` z pakietem `main`, z pominięciem `*_ext` i `grpc-gen`. Wymaga wcześniej uruchomionego `generate.sh`. Wstrzykuje wersję z `git describe --always --dirty` do `perlakit/status.BuildVersion` (flaga `-ldflags -X`), poza gitem wersja to `dev`.
 
 ### `services.sh <polecenie> [nazwa…]`
 Zarządza serwisami jako jednostkami systemd (wymaga sudo). Serwis to `services/<nazwa>/` z szablonem `services/<nazwa>/<nazwa>.service`. Jeśli obok jest też `services/<nazwa>/<nazwa>.timer`, instalowany jest jako `perla-<nazwa>.timer` i to timer jest włączany zamiast serwisu (np. `data-archiver`); `restart` restartuje wtedy timer, a nie samo zadanie.
 
 | Polecenie | Działanie |
 |-----------|-----------|
-| `install` | Kopiuje `build/<nazwa>` do `/usr/local/bin/perla-<nazwa>` i szablon (oraz timer) do `/etc/systemd/system/`, potem włącza i (re)startuje serwis albo jego timer |
-| `uninstall` | Zatrzymuje serwis, wyłącza go i usuwa jednostkę oraz binarkę |
+| `install` | Kopiuje `build/<nazwa>` do `/usr/local/bin/perla-<nazwa>` i szablon (oraz timer) do `/etc/systemd/system/`, potem włącza i (re)startuje serwis albo jego timer. Instaluje i włącza też `perla.target` (z `deploy/systemd/`) |
+| `uninstall` | Zatrzymuje serwis, wyłącza go i usuwa jednostkę oraz binarkę. `perla.target` znika razem z ostatnim serwisem |
 | `status` | `systemctl status` |
 | `restart` | Restart serwisów |
 | `logs` | Śledzenie logów (`journalctl -f`) |
+
+Każda jednostka ma `WantedBy=perla.target` i `PartOf=perla.target`, więc `systemctl start perla.target` uruchamia wszystkie włączone serwisy Perli, a `systemctl stop perla.target` zatrzymuje je wszystkie. Target jest włączony, więc całość wstaje po starcie systemu.
 
 Bez podanej nazwy `install` działa na wszystkie szablony, a pozostałe polecenia na wszystkie zainstalowane serwisy. W szablonie przy instalacji podmieniane są:
 - `@BIN@`: ścieżka binarki,
@@ -106,38 +111,53 @@ Bez podanej nazwy `install` działa na wszystkie szablony, a pozostałe poleceni
 - `@USER@`: użytkownik, który uruchomił skrypt,
 - `@CFG_<KLUCZ>@`: wartość `services.<nazwa>.<klucz>` z `perla.yaml` (klucz wielkimi literami, `-` → `_`, np. `services.data-logger.fsync_interval` → `@CFG_FSYNC_INTERVAL@`). Brak wartości dla użytego placeholdera przerywa instalację. Po zmianie ustawień uruchom ponownie `install`.
 
-Przykładowy szablon:
+Przykładowy szablon (skrócony `services/can-bridge/can-bridge.service`):
 
 ```ini
 [Unit]
 Description=Perla CAN bridge (SocketCAN <-> gRPC)
-After=network.target systemd-networkd.service
+PartOf=perla.target
+After=sys-subsystem-net-devices-@CAN_IFACE@.device network.target
 StartLimitIntervalSec=0
 
 [Service]
-Type=simple
+Type=notify
+WatchdogSec=5
 User=@USER@
-ExecStart=@BIN@ -i @CAN_IFACE@ -addr localhost:50051 -log-level info
+ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -health-addr @CFG_HEALTH_ADDR@ -log-level @CFG_LOG_LEVEL@
 Restart=always
-RestartSec=2
+RestartSec=1
+Nice=-10
+CPUWeight=1000
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=perla.target
 ```
 
-Tak wygląda `services/can-bridge/can-bridge.service`. `Restart=always` razem ze `StartLimitIntervalSec=0` sprawia, że systemd podnosi serwis po każdym zakończeniu i nigdy nie przestaje próbować, np. gdy adapter CAN jest odłączony. Sam interfejs CAN konfiguruje systemd-networkd (`can.sh install`), a nie jednostka serwisu.
+ `Restart=always` razem ze `StartLimitIntervalSec=0` sprawia, że systemd podnosi serwis po każdym zakończeniu i nigdy nie przestaje próbować, np. gdy adapter CAN jest odłączony. Sam interfejs CAN konfiguruje systemd-networkd (`can.sh install`), a nie jednostka serwisu.
+
+### `mosquitto.sh <install|status|render>`
+Instaluje konfigurację mostu mosquitto → pitstop, dzięki której dane są kolejkowane przy utracie LTE (szczegóły: `services/telemetry-uplink/README.md`). Szablon `deploy/mosquitto/perla-bridge.conf` jest wypełniany adresem `mosquitto.pitstop_addr` i instalowany jako `/etc/mosquitto/conf.d/perla-bridge.conf` (wymaga sudo).
+
+| Polecenie | Działanie |
+|-----------|-----------|
+| `install` | Zapisuje drop-in i restartuje `mosquitto.service`. Jeśli drop-in już jest i się różni, pokazuje diff i zostawia poprzedni plik jako `perla-bridge.conf.bak`. Jeśli mosquitto nie wstanie, przywraca poprzedni stan |
+| `status` | Porównuje zainstalowany drop-in z wyrenderowanym (diff), sprawdza linię `include_dir` i pokazuje stan `mosquitto.service` |
+| `render` | Wypisuje wyrenderowany drop-in na stdout, niczego nie zmienia i nie wymaga roota |
+
+**Nigdy nie zapisuje** `/etc/mosquitto/mosquitto.conf`, tylko go czyta. Dyrektywy, które `mosquitto.conf` albo inny plik w `conf.d/` już ma (`listener`, `persistence_location`, `max_queued_messages`, `max_queued_bytes`), nie są powtarzane w drop-inie, bo mosquitto nie startuje przy zdublowanym `persistence_location`. Brak linii `include_dir /etc/mosquitto/conf.d` w `mosquitto.conf` jest tylko zgłaszany ostrzeżeniem.
 
 ### `can.sh <up|down|status|install|uninstall> [interfejs]`
 Obsługa interfejsu CAN (domyślnie `can.interface`):
 - `up`: interfejs `vcan*` jest tworzony jako wirtualny, każdy inny jest konfigurowany jako prawdziwy adapter z `can.bitrate`; w obu przypadkach interfejs zostaje podniesiony,
 - `down`: opuszcza interfejs,
 - `status`: pokazuje szczegóły i statystyki,
-- `install`: kopiuje pliki z `scripts/networkd/` do `/etc/systemd/network/` (podmieniając `@CAN_BITRATE@` na `can.bitrate`), włącza `systemd-networkd` i od razu stosuje konfigurację. Od tej pory `vcan0` i każdy adapter `can*` są podnoszone przy każdym starcie systemu,
+- `install`: kopiuje pliki z `deploy/systemd-networkd/` do `/etc/systemd/network/` (podmieniając `@CAN_BITRATE@` na `can.bitrate`), włącza `systemd-networkd` i od razu stosuje konfigurację. Od tej pory `vcan0` i każdy adapter `can*` są podnoszone przy każdym starcie systemu,
 - `uninstall`: usuwa te pliki. `systemd-networkd` zostaje włączony, a interfejsy zostają w obecnym stanie do restartu.
 
 Wszystkie polecenia poza `status` wymagają sudo. Po `up` bez `install` wirtualny interfejs znika po restarcie komputera.
 
-Pliki w `scripts/networkd/`:
+Pliki w `deploy/systemd-networkd/`:
 
 | Plik | Działanie |
 |------|-----------|

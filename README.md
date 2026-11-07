@@ -61,8 +61,8 @@ The project targets Linux due to its dependency on the SocketCAN kernel subsyste
 ### Build & Test Commands
 
 - **Full Setup / Build**: Run `scripts/setup.sh` (or `scripts/sync.sh`, `scripts/generate.sh`, and `scripts/build.sh`).
-- **Environment & Build Verification**: Run `scripts/check.sh` (checks dependencies, kernel CAN, protobuf breaking changes/lint, and Go compilation).
-- **Go Tests**: Run `cd services && go test ./...` (requires code generation via `scripts/generate.sh` first).
+- **Environment & Build Verification**: Run `scripts/check.sh` (checks dependencies, kernel CAN, protobuf breaking changes/lint, Go compilation, vet and tests).
+- **Go Tests**: Run `cd services && go test ./...` (requires code generation via `scripts/generate.sh` first). `go test -tags integration ./telemetry-uplink/...` adds the MQTT tests against a real `mosquitto` binary (run by `scripts/check.sh` when it is installed).
 - **Python Tests**: Run `uv run pytest` inside `tools/canbus-mock` or `tools/canbus-viewer`.
 
 ## Scripts
@@ -72,14 +72,15 @@ Need bash, git and [mikefarah/yq](https://github.com/mikefarah/yq) v4. Run `scri
 | Script | Purpose |
 |--------|---------|
 | `setup.sh [--can] [--services]` | First-time setup: check, sync, generate, deps, build (optionally CAN networkd config and service install) |
-| `update.sh [--services]` | `git pull --ff-only`, then sync, generate, deps, build (optionally reinstall installed services) |
+| `update.sh [--services] [--ref <tag\|commit>]` | `git pull --ff-only` (or detached checkout of a tag/commit for rollback), then sync, generate, deps, build (optionally reinstall installed services) |
 | `check.sh` | Verify dependencies, CAN, monorepo content and build health |
 | `sync.sh` | Clone/fast-forward `can-db/` and external repos; repos with local changes are skipped |
 | `generate.sh` | Generate gRPC code and DBC bindings |
 | `build.sh [name…]` | Build Go services into `build/` |
-| `services.sh install\|uninstall\|status\|restart\|logs [name…]` | Install `build/<name>` as `/usr/local/bin/perla-<name>` and `services/<name>/<name>.service` (+ optional `<name>.timer`) as `perla-<name>.service` |
+| `services.sh install\|uninstall\|status\|restart\|logs [name…]` | Install `build/<name>` as `/usr/local/bin/perla-<name>` and `services/<name>/<name>.service` (+ optional `<name>.timer`) as `perla-<name>.service`; also installs and enables `deploy/systemd/perla.target` (`systemctl start\|stop perla.target` controls every Perla unit) |
+| `mosquitto.sh install\|status\|render` | Install `deploy/mosquitto/perla-bridge.conf` as the drop-in `/etc/mosquitto/conf.d/perla-bridge.conf` (bridge to pitstop from `mosquitto.pitstop_addr`, queueing during LTE loss) and restart mosquitto; never edits `mosquitto.conf`, shows a diff when the installed drop-in differs |
 | `can.sh up\|down\|status [iface]` | Bring `can.interface` up (vcan created, real CAN set to `can.bitrate`) |
-| `can.sh install\|uninstall` | Install systemd-networkd config from `scripts/networkd/` so `vcan0` and every `can*` adapter come up at boot |
+| `can.sh install\|uninstall` | Install systemd-networkd config from `deploy/systemd-networkd/` so `vcan0` and every `can*` adapter come up at boot |
 | `clean.sh [--all] [-y]` | Remove generated output; `--all` also empties `can-db/` and external clones |
 
 Service unit templates may use `@BIN@`, `@CAN_IFACE@`, `@USER@` and `@CFG_<KEY>@` (from `services.<name>.<key>` in `perla.yaml`), filled in on install.
@@ -88,9 +89,11 @@ Service unit templates may use `@BIN@`, `@CAN_IFACE@`, `@USER@` and `@CFG_<KEY>@
 
 | Service | Purpose |
 |---------|---------|
-| [can-bridge](services/can-bridge/) | SocketCAN ⇄ gRPC bridge, decodes frames with the DBC |
+| [can-bridge](services/can-bridge/README.md) | SocketCAN ⇄ gRPC bridge, decodes frames with the DBC, stamps wall and monotonic receive time |
+| [health-monitor](services/health-monitor/README.md) | Collects status reports from every service and system metrics (CPU temperature, power, memory, disk, `can0`, clock); streams `SystemHealth` with driver warnings |
 | [data-logger](services/data-logger/README.md) | Logs every bridge frame to hourly CSV files (raw frames + decoded signals) |
 | [data-archiver](services/data-archiver/README.md) | Every 4 h (timer) merges closed CSV logs into sorted, zstd Parquet files |
+| [telemetry-uplink](services/telemetry-uplink/README.md) | Batches every bridge frame as one JSON array every 500 ms and publishes it (QoS 1, topic `messages`) to the local mosquitto broker, which bridges it to pitstop (`deploy/mosquitto/`) |
 
 ## Generated code
 
@@ -98,4 +101,4 @@ Run `scripts/generate.sh`. Its output is never committed:
 
 - `services/grpc-gen/` – Go protobuf/gRPC code
 - `tools/grpc-gen/` – Python protobuf/gRPC code
-- `services/**/can-dbc-gen/` – Go DBC bindings from einride `cantool` (only `CAN_API.md` is tracked)
+- `services/internal/candb/gen/` – Go DBC bindings from einride `cantool` (package `candbgen`, shared by all services through `services/internal/candb`; the hand-written `CAN_API.md` next to it is tracked)

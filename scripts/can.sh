@@ -4,7 +4,7 @@
 # vcan* interfaces are created as virtual CAN, anything else is configured
 # as a real adapter with can.bitrate. Needs sudo.
 #
-# install/uninstall manage the systemd-networkd config from scripts/networkd/
+# install/uninstall manage the systemd-networkd config from deploy/systemd-networkd/
 # (vcan0 and every can* adapter), which sets the interfaces up at every boot.
 # ==============================================================================
 set -euo pipefail
@@ -38,7 +38,7 @@ require_cmd ip
 load_config
 IFACE="${2:-$CAN_IFACE}"
 
-NETWORKD_SRC="$SCRIPTS_DIR/networkd"
+NETWORKD_SRC="$ROOT_DIR/deploy/systemd-networkd"
 NETWORKD_DIR="/etc/systemd/network"
 
 iface_exists() {

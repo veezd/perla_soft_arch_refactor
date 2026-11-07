@@ -1,8 +1,11 @@
 package canbus
 
 import (
+	"context"
 	"encoding/binary"
+	"net"
 	"testing"
+	"time"
 
 	"go.einride.tech/can"
 	"golang.org/x/sys/unix"
@@ -52,5 +55,134 @@ func TestParseFrame(t *testing.T) {
 				t.Fatalf("parseFrame() = %v, %t; want %v, %t", got, ok, tt.want, tt.ok)
 			}
 		})
+	}
+}
+
+// Receive podaje czas CLOCK_MONOTONIC zdjety w chwili odbioru, zeby konsumenci liczyli
+// wiek ramki wzgledem wlasnego zegara. Wymaga interfejsu vcan0 (scripts/can.sh up vcan0).
+func TestReceiveMonotonicTime(t *testing.T) {
+	const ifName = "vcan0"
+	if _, err := net.InterfaceByName(ifName); err != nil {
+		t.Skipf("%s not available: %v", ifName, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bus, err := Open(ctx, ifName)
+	if err != nil {
+		t.Skipf("cannot open %s: %v", ifName, err)
+	}
+	defer bus.Close()
+
+	type got struct {
+		id   uint32
+		mono int64
+	}
+	received := make(chan got, 16)
+	go bus.Receive(ctx, func(f can.Frame, _ time.Time, mono int64, _ bool) {
+		select {
+		case received <- got{f.ID, mono}:
+		default:
+		}
+	}, nil)
+
+	const id = 0x5A5
+	before := monotonicNs(t)
+	deadline := time.After(3 * time.Second)
+	for {
+		if err := bus.Transmit(ctx, can.Frame{ID: id, Length: 1}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case g := <-received:
+			if g.id != id {
+				continue
+			}
+			after := monotonicNs(t)
+			if g.mono < before || g.mono > after {
+				t.Fatalf("mono = %d, want within [%d, %d]", g.mono, before, after)
+			}
+			return
+		case <-time.After(50 * time.Millisecond):
+		case <-deadline:
+			t.Fatal("no frame received on " + ifName)
+		}
+	}
+}
+
+func monotonicNs(t *testing.T) int64 {
+	t.Helper()
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
+		t.Fatal(err)
+	}
+	return ts.Nano()
+}
+
+// Na cichej magistrali Receive nadal oddaje sterowanie co najwyzej co ReadTimeout,
+// zeby watchdog widzial zywa petle odbioru (zadanie 07).
+func TestReceiveTicksOnSilentBus(t *testing.T) {
+	const ifName = "vcan0"
+	if _, err := net.InterfaceByName(ifName); err != nil {
+		t.Skipf("%s not available: %v", ifName, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bus, err := Open(ctx, ifName)
+	if err != nil {
+		t.Skipf("cannot open %s: %v", ifName, err)
+	}
+	defer bus.Close()
+
+	ticks := make(chan time.Time, 8)
+	done := make(chan error, 1)
+	go func() {
+		done <- bus.Receive(ctx, func(can.Frame, time.Time, int64, bool) {}, func() { ticks <- time.Now() })
+	}()
+
+	var first time.Time
+	for i := range 2 {
+		select {
+		case at := <-ticks:
+			if i == 0 {
+				first = at
+			} else if gap := at.Sub(first); gap > 2*ReadTimeout {
+				t.Fatalf("gap between ticks = %v, want about %v", gap, ReadTimeout)
+			}
+		case <-time.After(3 * ReadTimeout):
+			t.Fatalf("tick %d did not arrive within %v on a silent bus", i+1, 3*ReadTimeout)
+		}
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Receive after cancel = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Receive did not return after cancel")
+	}
+}
+
+// Anulowanie ctx tuz przed kolejnym odczytem (Close gniazda z AfterFunc) nie jest bledem
+// odbioru, takze wtedy, gdy ustawienie deadline'u trafi na juz zamkniete gniazdo.
+func TestReceiveCancelIsNeverAnError(t *testing.T) {
+	const ifName = "vcan0"
+	if _, err := net.InterfaceByName(ifName); err != nil {
+		t.Skipf("%s not available: %v", ifName, err)
+	}
+	for i := range 200 {
+		ctx, cancel := context.WithCancel(context.Background())
+		bus, err := Open(ctx, ifName)
+		if err != nil {
+			cancel()
+			t.Skipf("cannot open %s: %v", ifName, err)
+		}
+		cancel()
+		if err := bus.Receive(ctx, func(can.Frame, time.Time, int64, bool) {}, nil); err != nil {
+			bus.Close()
+			t.Fatalf("iteration %d: Receive after cancel = %v, want nil", i, err)
+		}
+		bus.Close()
 	}
 }

@@ -7,7 +7,9 @@
 #   build/<name>                  → /usr/local/bin/perla-<name>
 #   services/<name>/<name>.service → /etc/systemd/system/perla-<name>.service
 # and, when present, services/<name>/<name>.timer → /etc/systemd/system/perla-<name>.timer
-# (the timer is enabled instead of the service). Placeholders replaced in unit and timer:
+# (the timer is enabled instead of the service). deploy/systemd/perla.target is installed
+# too and enabled, so every unit (WantedBy=perla.target) comes up at boot and
+# `systemctl start|stop perla.target` controls them all. Placeholders replaced in unit and timer:
 #   @BIN@        /usr/local/bin/perla-<name>
 #   @CAN_IFACE@  can.interface from perla.yaml
 #   @USER@       the user who ran the script (SUDO_USER when run with sudo)
@@ -18,8 +20,11 @@ set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-BIN_DIR="/usr/local/bin"
-UNIT_DIR="/etc/systemd/system"
+# PERLA_BIN_DIR / PERLA_UNIT_DIR exist for scripts/tests/deploy_test.sh, not for normal use
+BIN_DIR="${PERLA_BIN_DIR:-/usr/local/bin}"
+UNIT_DIR="${PERLA_UNIT_DIR:-/etc/systemd/system}"
+TARGET="perla.target"
+TARGET_SRC="$ROOT_DIR/deploy/systemd/$TARGET"
 
 show_help() {
     cat <<EOF
@@ -27,9 +32,10 @@ Usage: $(basename "$0") <command> [name...]
 
 Commands:
   install     Copy build/<name> and its unit (and timer, if any), then enable and
-              (re)start it, or its timer when it has one
-              (default: every service with a services/<name>/<name>.service template)
-  uninstall   Stop, disable and remove the unit and binary (default: all installed)
+              (re)start it, or its timer when it has one; also installs and enables
+              perla.target (default: every service with a services/<name>/<name>.service template)
+  uninstall   Stop, disable and remove the unit and binary (default: all installed);
+              perla.target is removed with the last Perla service
   status      Show unit status (default: all installed)
   restart     Restart units (default: all installed)
   logs        Follow journal logs (default: all installed)
@@ -84,6 +90,13 @@ render() {
     [ -z "$missing" ] || die "$(basename "$template"): no value in perla.yaml (services.$name) for: $missing"
 }
 
+# Installs and enables perla.target (once per run, whatever the number of services)
+install_target() {
+    [ -f "$TARGET_SRC" ] || die "Missing $TARGET_SRC"
+    as_root install -m 0644 "$TARGET_SRC" "$UNIT_DIR/$TARGET"
+    ok "$TARGET"
+}
+
 install_service() {
     local name="$1"
     local template="$ROOT_DIR/services/$name/$name.service"
@@ -120,10 +133,12 @@ case "$COMMAND" in
         load_config
         SERVICE_USER="${SUDO_USER:-$(id -un)}"
         step "Installing services"
+        install_target
         for name in "${NAMES[@]}"; do
             install_service "$name"
         done
         as_root systemctl daemon-reload
+        as_root systemctl enable --quiet "$TARGET"
         for name in "${NAMES[@]}"; do
             if has_timer "$name"; then
                 # the service is started by its timer, so only the timer is enabled
@@ -146,6 +161,12 @@ case "$COMMAND" in
             as_root rm -f "$UNIT_DIR/$(unit_of "$name")" "$UNIT_DIR/$(timer_of "$name")" "$BIN_DIR/perla-$name"
             ok "$(unit_of "$name") removed"
         done
+        # the target goes with the last Perla service
+        if [ -z "$(installed_services)" ]; then
+            as_root systemctl disable --now --quiet "$TARGET" 2>/dev/null || true
+            as_root rm -f "$UNIT_DIR/$TARGET"
+            ok "$TARGET removed"
+        fi
         as_root systemctl daemon-reload
         ;;
     status)

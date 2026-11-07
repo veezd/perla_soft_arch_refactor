@@ -1,0 +1,11 @@
+# Installed by scripts/services.sh as /etc/systemd/system/perla.target.
+# Groups every Perla unit: each one is WantedBy= and PartOf= this target, so
+#   systemctl start perla.target    starts every enabled Perla unit
+#   systemctl stop perla.target     stops them all (PartOf= propagates stop/restart)
+# The target itself is enabled, so the whole set comes up at boot.
+
+[Unit]
+Description=Perla services
+
+[Install]
+WantedBy=multi-user.target

@@ -17,18 +17,48 @@ can:
 # Settings of systemd services, filled into services/<name>/<name>.{service,timer}
 # as @CFG_<KEY>@ by scripts/services.sh install (re-run install after changing them).
 services:
+  health-monitor:
+    # gRPC listen address; every service reports its health here
+    addr: localhost:50053
+    # Services whose OFFLINE/FAILED makes the whole system FAILED (comma separated)
+    critical: can-bridge,vehicle-state
+    # Services whose OFFLINE/FAILED only makes the system DEGRADED (comma separated)
+    normal: data-logger,telemetry-uplink
+    # Periodic jobs as name=period; no successful report for 3 periods = DEGRADED (keep in step with data-archiver window)
+    periodic: data-archiver=4h
+    # A service that stays silent this long is OFFLINE (Go duration)
+    heartbeat_timeout: 3s
+    # Data partition whose free space is watched (statfs)
+    data_dir: /var/lib/perla
+    # CPU temperature above this (degrees C) = DEGRADED
+    cpu_temp_warn_c: 80
+    # Data partition free space below this (percent) = DEGRADED
+    disk_free_warn_pct: 10
+    # A wall clock before this year is treated as implausible (RTC lost)
+    min_plausible_year: 2026
+    # debug|info|warn|error
+    log_level: info
+  can-bridge:
+    # gRPC listen address (interface comes from can.interface)
+    addr: localhost:50051
+    # debug|info|warn|error
+    log_level: info
+    # health-monitor gRPC address (every service reports its status there)
+    health_addr: localhost:50053
   telemetry-uplink:
     # can-bridge gRPC address
     bridge_addr: localhost:50051
     # Local mosquitto broker that forwards telemetry to pitstop
     mqtt_host: localhost
     mqtt_port: 1883
-    # Topic pitstop subscribes to
-    topic: telemetry/updates
+    # Topic pitstop subscribes to (pitstop telegraf mqtt_consumer)
+    topic: messages
     # How often the collected frames are sent as one batch (Go duration)
     send_interval: 500ms
     # Max batches kept while the broker is unreachable, oldest dropped first
     buffer_batches: 60
+    # health-monitor gRPC address
+    health_addr: localhost:50053
   data-logger:
     # can-bridge gRPC address
     bridge_addr: localhost:50051
@@ -40,6 +70,8 @@ services:
     rotate_interval: 1h
     # ...or earlier, when the current file reaches this size
     rotate_size_mb: 512
+    # health-monitor gRPC address
+    health_addr: localhost:50053
   data-archiver:
     # Must match data-logger data_dir
     logs_dir: /var/lib/perla/logs
@@ -47,6 +79,15 @@ services:
     archive_dir: /var/lib/perla/archive
     # How often CSV files are merged into Parquet (systemd time span)
     window: 4h
+    # health-monitor gRPC address
+    health_addr: localhost:50053
+
+# Bridge from the local mosquitto to the pitstop broker, installed by scripts/mosquitto.sh
+# (deploy/mosquitto/perla-bridge.conf). Not a service: no @CFG_*@ placeholders.
+mosquitto:
+  # host:port of the pitstop broker (e.g. its Tailscale name), set it in perla.local.yaml;
+  # scripts/mosquitto.sh install refuses to run while it is empty
+  pitstop_addr: ""
 
 # Extra repos cloned into tools/<name>_ext or services/<name>_ext
 external: []

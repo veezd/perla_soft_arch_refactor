@@ -32,7 +32,7 @@ Checks system environment, dependencies, and project health for Perla.
 
 Options:
   --deps-only       Verify only system/environment dependencies (skip build & proto checks)
-  --skip-build      Skip compiling Go services
+  --skip-build      Skip compiling, vetting and testing Go services
   --skip-breaking   Skip Protobuf breaking change verification
   --strict          Treat warnings as failures (exit 1 if warnings > 0)
   --quiet, -q       Only print warnings and errors
@@ -429,10 +429,10 @@ if [ "$DEPS_ONLY" = false ]; then
             check_fail "Generated $GEN_DIR" "Missing or empty" "Run scripts/generate.sh"
         fi
     done
-    if ls "$ROOT_DIR"/services/can-bridge/internal/can-dbc-gen/*.dbc.go >/dev/null 2>&1; then
-        check_pass "Generated DBC bindings" "services/can-bridge/internal/can-dbc-gen"
+    if ls "$ROOT_DIR"/services/internal/candb/gen/*.dbc.go >/dev/null 2>&1; then
+        check_pass "Generated DBC bindings" "services/internal/candb/gen"
     else
-        check_fail "Generated DBC bindings" "No *.dbc.go in services/can-bridge/internal/can-dbc-gen" \
+        check_fail "Generated DBC bindings" "No *.dbc.go in services/internal/candb/gen" \
             "Run scripts/generate.sh"
     fi
 
@@ -458,6 +458,36 @@ if [ "$DEPS_ONLY" = false ]; then
         else
             check_fail "Go Build (services)" "Compilation errors detected" \
                 "Run '(cd services && go build ./...)' to view compiler errors."
+        fi
+
+        if (cd "$ROOT_DIR/services" && go vet ./... >/dev/null 2>&1); then
+            check_pass "Go Vet (services)" "go vet ./... reports nothing"
+        else
+            check_fail "Go Vet (services)" "go vet found problems" \
+                "Run '(cd services && go vet ./...)' to view them."
+        fi
+
+        if (cd "$ROOT_DIR/services" && go test ./... >/dev/null 2>&1); then
+            check_pass "Go Test (services)" "go test ./... passes"
+        else
+            check_fail "Go Test (services)" "Failing tests or packages that do not compile" \
+                "Run '(cd services && go test ./...)' to view failures."
+        fi
+    fi
+
+    # MQTT integration test of telemetry-uplink: needs the mosquitto binary (a real broker on a free port)
+    if [ "$SKIP_BUILD" = false ] && [ -d "$ROOT_DIR/services" ] && command -v go >/dev/null 2>&1; then
+        if command -v mosquitto >/dev/null 2>&1; then
+            if (cd "$ROOT_DIR/services" && go test -tags integration ./telemetry-uplink/... >/dev/null 2>&1); then
+                check_pass "Go Integration (uplink)" "MQTT test against mosquitto passes"
+            else
+                check_fail "Go Integration (uplink)" "MQTT integration test fails" \
+                    "Run '(cd services && go test -tags integration ./telemetry-uplink/...)' to view failures."
+            fi
+        else
+            check_warn "Go Integration (uplink)" "mosquitto not installed, MQTT integration test skipped" \
+                "Install mosquitto (it is also the broker telemetry-uplink publishes to)."
+            MISSING_PACKAGES+=("mosquitto")
         fi
     fi
 

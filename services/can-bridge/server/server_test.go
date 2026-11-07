@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	dbcGen "github.com/Eko-Energia/Perla-main/services/can-bridge/internal/can-dbc-gen"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
+	dbcGen "github.com/Eko-Energia/Perla-main/services/internal/candb/gen"
 
 	canGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1"
 
@@ -376,5 +376,72 @@ func TestRemoveEmptyIsNoop(t *testing.T) {
 	bridge.Publish(&canGrpc.Frame{Id: accVal}, received)
 	if got := recvID(t, stream); got != accVal {
 		t.Fatalf("got 0x%X, want 0x%X", got, accVal)
+	}
+}
+
+// Stats zasila liczniki w status reporterze: aktywni subskrybenci, ramki nadane
+// przez Transmit i ramki zgubione dla wolnych subskrybentow (suma, rosnaca).
+func TestStatsCountsSubscribersAndSuccessfulTransmits(t *testing.T) {
+	bridge, _, client := startServer(t)
+	ctx := context.Background()
+
+	if got := bridge.Stats(); got != (Stats{}) {
+		t.Fatalf("fresh server Stats() = %+v, want zero", got)
+	}
+
+	id := dbcGen.Messages().SafeState_AccVal.ID
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+	stream, err := client.Subscribe(streamCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(t, stream, []uint32{id}, nil)
+	waitSubscribers(t, bridge, id, 1)
+	if got := bridge.Stats().Subscribers; got != 1 {
+		t.Fatalf("Subscribers = %d, want 1", got)
+	}
+
+	ok := &canGrpc.TransmitRequest{Frame: &canGrpc.Frame{
+		Id:      id,
+		Signals: []*canGrpc.Signal{{Name: "AccVal_TrueVal", Value: 1}},
+	}}
+	if _, err := client.Transmit(ctx, ok); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Transmit(ctx, &canGrpc.TransmitRequest{Frame: &canGrpc.Frame{Id: 0x7FF}}); err == nil {
+		t.Fatal("transmit of unknown id succeeded")
+	}
+	if got := bridge.Stats().Transmitted; got != 1 {
+		t.Fatalf("Transmitted = %d, want 1 (rejected request must not count)", got)
+	}
+
+	cancelStream()
+	deadline := time.Now().Add(2 * time.Second)
+	for bridge.Stats().Subscribers != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("Subscribers = %d after client closed, want 0", bridge.Stats().Subscribers)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestStatsDroppedSumsSlowSubscribersAndSurvivesDisconnect(t *testing.T) {
+	b := newBroker(2)
+	slow := b.add("slow")
+	b.subscribe(slow, []uint32{0x100}, maskAll)
+
+	f := &canGrpc.Frame{Id: 0x100}
+	const extra = 5
+	for range cap(slow.frames) + extra {
+		b.publish(f, received)
+	}
+	if got := b.stats().Dropped; got != extra {
+		t.Fatalf("Dropped = %d, want %d", got, extra)
+	}
+
+	b.remove(slow)
+	if got := b.stats(); got.Dropped != extra || got.Subscribers != 0 {
+		t.Fatalf("after disconnect stats = %+v, want Dropped=%d Subscribers=0 (counter must not go backwards)", got, extra)
 	}
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"log/slog"
 	"net"
@@ -11,43 +10,74 @@ import (
 	"syscall"
 	"time"
 
-	dbcGen "github.com/Eko-Energia/Perla-main/services/can-bridge/internal/can-dbc-gen"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/canbus"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
-	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/logging"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/server"
+	dbcGen "github.com/Eko-Energia/Perla-main/services/internal/candb/gen"
+	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/clock"
+	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/logging"
+	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/sdnotify"
+	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/status"
 
 	canGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1"
+	healthGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/health/v1"
 
-	"go.einride.tech/can"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
+)
+
+const (
+	// Jak czesto monitor przelicza stan i liczniki (wiek ostatniej ramki w gauge ma ta rozdzielczosc).
+	monitorInterval = 500 * time.Millisecond
+	// Ile czasu przy zatrzymaniu dajemy reporterowi na wyslanie STOPPING.
+	reporterStopTimeout = 2 * time.Second
+	// Po FAILED dajemy reporterowi chwile na wyslanie stanu, zanim proces sie zakonczy.
+	failedFlushDelay = 300 * time.Millisecond
 )
 
 func main() {
 	ifName := flag.String("i", "vcan0", "Interface name (can*,vcan*)")
 	addr := flag.String("addr", "localhost:50051", "gRPC listen address")
+	healthAddr := flag.String("health-addr", status.DefaultAddr, "health-monitor gRPC address")
 	logLevel := flag.String("log-level", "info", "debug|info|warn|error")
 	flag.Parse()
 
-	var level slog.Level
-	if err := level.UnmarshalText([]byte(*logLevel)); err != nil {
+	if err := logging.Setup(*logLevel); err != nil {
 		slog.Error("invalid -log-level", "err", err)
 		os.Exit(2)
 	}
-	slog.SetDefault(slog.New(logging.New(level)))
 
-	// Przy bledzie konczymy z kodem != 0, systemd (Restart=on-failure) podniesie usluge ponownie.
-	if err := run(*ifName, *addr); err != nil {
+	// Przy bledzie konczymy z kodem != 0, systemd (Restart=always) podniesie usluge ponownie.
+	if err := run(*ifName, *addr, *healthAddr); err != nil {
 		slog.Error("can-bridge stopped", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(ifName, addr string) error {
+func run(ifName, addr, healthAddr string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	clk := clock.Real()
+	rep := status.New("can-bridge", "", status.Options{Addr: healthAddr, Clock: clk})
+	repCtx, repCancel := context.WithCancel(context.Background())
+	defer repCancel()
+	go rep.Run(repCtx)
+
+	err := serve(ctx, ifName, addr, clk, rep)
+	if err != nil {
+		// Stop nadpisalby FAILED stanem STOPPING, wiec zamiast niego dajemy FAILED chwile na wyslanie.
+		rep.SetState(healthGrpc.HealthState_HEALTH_STATE_FAILED, err.Error())
+		time.Sleep(failedFlushDelay)
+		return err
+	}
+	stopCtx, cancel := context.WithTimeout(context.Background(), reporterStopTimeout)
+	defer cancel()
+	rep.Stop(stopCtx) // przed repCancel, zeby STOPPING doszlo do health-monitor
+	return nil
+}
+
+func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *status.Reporter) error {
 	bus, err := canbus.Open(ctx, ifName)
 	if err != nil {
 		return err
@@ -64,35 +94,41 @@ func run(ifName, addr string) error {
 	grpcServer := grpc.NewServer()
 	canGrpc.RegisterCanBridgeServiceServer(grpcServer, bridge)
 
+	mon := newMonitor(clk, rep, rep.SetState)
+	mon.update(bridge.Stats()) // OK od startu, DEGRADED dopiero po silentAfter bez ramek
+	handler := &rx{codec: frameCodec, bridge: bridge, mon: mon}
+
 	slog.Info("can-bridge started", "interface", ifName, "addr", lis.Addr().String())
+	// Gniazdo CAN i listener sa otwarte (polaczenia czekaja w backlogu do startu Serve).
+	sdnotify.Ready()
 
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		return bus.Receive(ctx, func(f can.Frame, receivedAt time.Time, local bool) {
-			if f.IsRemote {
-				return // ramki RTR nie niosa sygnalow
-			}
-			decoded, err := frameCodec.Decode(f, receivedAt)
-			if err != nil {
-				// ramki spoza DBC sa na magistrali normalne, nie zasmiecamy journala
-				if !errors.Is(err, codec.ErrUnknownFrame) {
-					slog.Warn("failed to decode frame", "frame", f.String(), "err", err)
-				}
-				return
-			}
-			source := canGrpc.FrameSource_FRAME_SOURCE_RECEIVED
-			if local {
-				source = canGrpc.FrameSource_FRAME_SOURCE_TRANSMITTED
-			}
-			bridge.Publish(decoded, source)
-		})
+		return bus.Receive(ctx, handler.handle, mon.onIdle)
 	})
 	g.Go(func() error {
 		return grpcServer.Serve(lis)
 	})
 	g.Go(func() error {
+		sdnotify.Watchdog(ctx, mon.alive)
+		return nil
+	})
+	g.Go(func() error {
+		t := time.NewTicker(monitorInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				mon.update(bridge.Stats())
+			case <-ctx.Done():
+				return nil
+			}
+		}
+	})
+	g.Go(func() error {
 		<-ctx.Done()
 		slog.Info("shutting down")
+		sdnotify.Stopping()
 		bridge.Shutdown()
 		grpcServer.GracefulStop()
 		return nil

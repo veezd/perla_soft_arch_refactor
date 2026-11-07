@@ -40,27 +40,41 @@ type journal struct {
 	CSVs  []string `json:"csvs"`
 }
 
+// runResult to to, co przebieg zarchiwizowal (raportowane jako liczniki w status reporterze).
+type runResult struct {
+	files          int64 // pliki CSV zuzyte (zarchiwizowane albo puste i usuniete)
+	rows           int64 // wiersze zapisane do Parquet
+	parquetWritten int64 // pliki Parquet
+	skipped        bool  // inny archiwizator trzymal blokade, nic nie zrobiono
+}
+
+func (r *runResult) add(o runResult) {
+	r.files += o.files
+	r.rows += o.rows
+	r.parquetWritten += o.parquetWritten
+}
+
 // archive scala wszystkie zamkniete pliki CSV danego rodzaju w jeden posortowany po czasie
 // plik Parquet <archiveDir>/<kind>/<kind>_<od>_<do>.parquet, a potem usuwa te CSV.
-func archive[T any](format rowFormat[T], logsDir, archiveDir string) error {
+func archive[T any](format rowFormat[T], logsDir, archiveDir string) (runResult, error) {
 	kind := format.kind
 	outDir := kind.Dir(archiveDir)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return err
+		return runResult{}, err
 	}
 	if err := recoverJournal(outDir); err != nil {
-		return fmt.Errorf("recover journal: %w", err)
+		return runResult{}, fmt.Errorf("recover journal: %w", err)
 	}
 	cleanTemp(outDir)
 
 	csvs, err := filepath.Glob(filepath.Join(kind.Dir(logsDir), "*"+datafiles.CSVExt))
 	if err != nil {
-		return err
+		return runResult{}, err
 	}
 	slices.Sort(csvs)
 	if len(csvs) == 0 {
 		slog.Info("nothing to archive", "kind", kind.Name)
-		return nil
+		return runResult{}, nil
 	}
 
 	started := time.Now()
@@ -68,27 +82,30 @@ func archive[T any](format rowFormat[T], logsDir, archiveDir string) error {
 	stats, err := writeParquet(format, csvs, tmp, outDir)
 	if err != nil {
 		os.Remove(tmp)
-		return err
+		return runResult{}, err
 	}
 
 	if stats.rows == 0 {
 		os.Remove(tmp)
 		slog.Info("no rows in CSV files, removing them", "kind", kind.Name, "files", len(csvs))
-		return removeAll(csvs)
+		if err := removeAll(csvs); err != nil {
+			return runResult{}, err
+		}
+		return runResult{files: int64(len(csvs))}, nil
 	}
 
 	final := freeParquetName(outDir, kind.Name, stats.minTs, stats.maxTs)
 	j := journal{Tmp: filepath.Base(tmp), Final: filepath.Base(final), CSVs: csvs}
 	if err := writeJournal(outDir, j); err != nil {
 		os.Remove(tmp)
-		return err
+		return runResult{}, err
 	}
 	if err := commit(outDir, j); err != nil {
-		return err
+		return runResult{}, err
 	}
 	slog.Info("archived", "kind", kind.Name, "file", final, "csv_files", len(csvs), "rows", stats.rows,
 		"skipped_rows", stats.skipped, "took", time.Since(started).Round(time.Millisecond))
-	return nil
+	return runResult{files: int64(len(csvs)), rows: stats.rows, parquetWritten: 1}, nil
 }
 
 type convertStats struct {

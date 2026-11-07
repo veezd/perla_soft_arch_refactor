@@ -10,6 +10,9 @@ import (
 	"os"
 	"sync"
 	"syscall"
+	"time"
+
+	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/clock"
 )
 
 // New zwraca handler dla journald, jesli stderr jest podpiety pod journal,
@@ -96,4 +99,61 @@ func syslogPriority(l slog.Level) string {
 	default:
 		return "<7>"
 	}
+}
+
+// Setup parsuje wartosc flagi -log-level (debug|info|warn|error) i ustawia slog.Default.
+// Wywolujacy przy bledzie konczy proces z kodem 2 (ADR 0008).
+func Setup(levelFlag string) error {
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(levelFlag)); err != nil {
+		return fmt.Errorf("invalid log level %q: %w", levelFlag, err)
+	}
+	slog.SetDefault(slog.New(New(level)))
+	return nil
+}
+
+// limiterWindow to minimalny odstep miedzy dwoma przepuszczonymi wpisami z tym samym kluczem.
+const limiterWindow = 10 * time.Second
+
+// Limiter ogranicza czestotliwosc ostrzezen: 1 na klucz na 10 s (zegar monotoniczny).
+// Bezpieczny dla wielu goroutyn.
+type Limiter struct {
+	clk clock.Clock
+
+	mu      sync.Mutex
+	entries map[string]*limiterEntry
+}
+
+type limiterEntry struct {
+	last       int64 // Mono() ostatniego przepuszczonego wpisu
+	suppressed int   // ile wpisow odrzucono od tamtej pory
+}
+
+// NewLimiter tworzy limiter na zegarze clk (nil = zegar systemowy).
+func NewLimiter(clk clock.Clock) *Limiter {
+	if clk == nil {
+		clk = clock.Real()
+	}
+	return &Limiter{clk: clk, entries: make(map[string]*limiterEntry)}
+}
+
+// Allow zwraca ok=true, gdy wpis dla key mozna zalogowac. Wtedy suppressed to liczba wpisow
+// z tym kluczem odrzuconych od poprzedniego przepuszczonego (do dopisania do logu).
+func (l *Limiter) Allow(key string) (ok bool, suppressed int) {
+	now := l.clk.Mono()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	e, found := l.entries[key]
+	if !found {
+		l.entries[key] = &limiterEntry{last: now}
+		return true, 0
+	}
+	if now-e.last < int64(limiterWindow) {
+		e.suppressed++
+		return false, 0
+	}
+	suppressed = e.suppressed
+	e.last, e.suppressed = now, 0
+	return true, suppressed
 }

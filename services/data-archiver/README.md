@@ -49,8 +49,17 @@ Settings live in `perla.yaml` under `services.data-archiver` and are filled into
 | `logs_dir` | `-logs-dir` | `/var/lib/perla/logs` (must match data-logger `data_dir`) |
 | `archive_dir` | `-archive-dir` | `/var/lib/perla/archive` |
 | `window` | timer `OnUnitActiveSec` | `4h` (systemd time span) |
+| `health_addr` | `-health-addr` | `localhost:50053` (health-monitor) |
 
 The timer also fires 5 minutes after boot, so a run missed while the PC was off is caught up.
+
+## Health report
+
+A run reports once, at the end, to health-monitor as `data-archiver` (`perlakit/status`): `OK`, or
+`FAILED` with the error as reason, with counters `files_in` (CSV files consumed), `rows`,
+`parquet_written` and gauge `duration_s`. The reporter is stopped half a second later so the report
+is delivered before the `STOPPING` message. A run skipped because another archiver holds the lock
+reports nothing. health-monitor judges the job by the time since the last `OK` report.
 
 ## Run
 

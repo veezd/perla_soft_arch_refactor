@@ -1,0 +1,1 @@
+[{"ifindex":5,"ifname":"vcan0","flags":["NOARP"],"mtu":72,"qdisc":"noop","operstate":"DOWN","linkmode":"DEFAULT","group":"default","txqlen":1000,"link_type":"can","promiscuity":0,"allmulti":0,"min_mtu":0,"max_mtu":0,"linkinfo":{"info_kind":"vcan"},"num_tx_queues":1,"num_rx_queues":1}]
