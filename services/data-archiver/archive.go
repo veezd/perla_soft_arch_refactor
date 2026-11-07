@@ -46,12 +46,16 @@ type runResult struct {
 	rows           int64 // wiersze zapisane do Parquet
 	parquetWritten int64 // pliki Parquet
 	skipped        bool  // inny archiwizator trzymal blokade, nic nie zrobiono
+
+	deletedForRetention int64 // pliki Parquet usuniete przez retencje miejsca
+	retentionExhausted  bool  // retencja nie zwolnila dosc miejsca (DEGRADED)
 }
 
 func (r *runResult) add(o runResult) {
 	r.files += o.files
 	r.rows += o.rows
 	r.parquetWritten += o.parquetWritten
+	r.deletedForRetention += o.deletedForRetention
 }
 
 // archive scala wszystkie zamkniete pliki CSV danego rodzaju w jeden posortowany po czasie

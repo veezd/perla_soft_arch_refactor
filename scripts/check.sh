@@ -4,7 +4,8 @@
 # ==============================================================================
 # Verifies system environment, Linux kernel CAN support, required development
 # tools, Go toolchain, Buf CLI, yq, uv, can-utils, monorepo content (can-db,
-# external repos, generated code) and project build health.
+# external repos, generated code) and project build health. With --itest it also
+# runs the full-stack integration test on vcan (scripts/itest.sh).
 # ==============================================================================
 
 set -euo pipefail
@@ -20,6 +21,7 @@ SKIP_BUILD=false
 SKIP_BREAKING=false
 STRICT=false
 QUIET=false
+RUN_ITEST=false
 
 # ------------------------------------------------------------------------------
 # Usage Help
@@ -34,6 +36,7 @@ Options:
   --deps-only       Verify only system/environment dependencies (skip build & proto checks)
   --skip-build      Skip compiling, vetting and testing Go services
   --skip-breaking   Skip Protobuf breaking change verification
+  --itest           Also run the full-stack integration test (scripts/itest.sh, needs vcan0 up)
   --strict          Treat warnings as failures (exit 1 if warnings > 0)
   --quiet, -q       Only print warnings and errors
   -h, --help        Show this help message and exit
@@ -42,6 +45,7 @@ Examples:
   ./scripts/check.sh              # Run full dependency and project verification
   ./scripts/check.sh --deps-only  # Verify local system tools and kernel CAN only
   ./scripts/check.sh --strict     # Require all optional tools and interfaces to be ready
+  ./scripts/check.sh --itest      # ...plus the integration test on vcan0 (not part of the default run)
 EOF
 }
 
@@ -62,6 +66,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --strict)
             STRICT=true
+            shift
+            ;;
+        --itest)
+            RUN_ITEST=true
             shift
             ;;
         --quiet|-q)
@@ -526,6 +534,19 @@ if [ "$DEPS_ONLY" = false ]; then
         else
             check_warn "Protobuf Lint" "Protobuf lint warnings detected" \
                 "Run 'buf lint' to review style and convention warnings."
+        fi
+    fi
+
+    # Full-stack integration test on vcan (opt-in: needs the virtual CAN interface and a few minutes)
+    if [ "$RUN_ITEST" = true ]; then
+        ITEST_ARGS=()
+        [ "$SKIP_BUILD" = false ] && ITEST_ARGS+=(--build)
+        ITEST_LOG="$(mktemp)"
+        if "$SCRIPTS_DIR/itest.sh" "${ITEST_ARGS[@]}" >"$ITEST_LOG" 2>&1; then
+            check_pass "Integration test (vcan)" "scripts/itest.sh: all scenarios pass"
+            rm -f "$ITEST_LOG"
+        else
+            check_fail "Integration test (vcan)" "scripts/itest.sh failed, output in $ITEST_LOG"                 "Run 'scripts/itest.sh' to see the failing scenario. It needs vcan0 up ('scripts/can.sh up vcan0') and generated code."
         fi
     fi
 fi

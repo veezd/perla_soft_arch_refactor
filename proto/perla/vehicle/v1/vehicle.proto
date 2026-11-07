@@ -11,7 +11,7 @@ message Speed {
   SpeedSource source = 4;
   optional double left_rpm = 5;
   optional double right_rpm = 6; // te dane mozna ew. uzyc do diagnostyki
-} // topic vehicle/speed
+}
 
 enum SpeedSource {
   SPEED_SOURCE_UNSPECIFIED = 0;
@@ -26,7 +26,7 @@ message Odometer {
   double total_km = 2; // zapisany + niezapisany
   double persisted_km = 3; // wartosc ostatnia z dysku
   bool valid = 4; // false gdy nie udalo sie odczytac przebiegu
-} // topic vehicle/odometer
+}
 
 message VehicleStatus {
   common.v1.Header header = 1;
@@ -35,10 +35,11 @@ message VehicleStatus {
   Headlights headlights = 4;
   TurnSignal turn_left = 5;
   TurnSignal turn_right = 6;
-  bool hazard = 7;
+  bool hazard = 7; // DBC `VAL_ 994 Emergency`: 0=OFF, 1=ON
   bool lights_known = 8; // false dopoki nie przyszla ramka z Dashboard_Lights
-} // topic vehicle/status
+}
 
+// Mapping from DBC `VAL_ 993 PRND`: 0=P, 1=R, 2=N, 3=D. Any other value = GEAR_UNKNOWN.
 enum Gear {
   GEAR_UNSPECIFIED = 0;
   GEAR_P = 1;
@@ -48,6 +49,8 @@ enum Gear {
   GEAR_UNKNOWN = 5;
 }
 
+// Mapping from DBC `VAL_ 994 Headlights`: 0=OFF, 1=AUTO, 2=DAY, 3=NIGHT, 4=HIGHBEAMS.
+// Any other value = HEADLIGHTS_UNKNOWN.
 enum Headlights {
   HEADLIGHTS_UNSPECIFIED = 0;
   HEADLIGHTS_OFF = 1;
@@ -58,6 +61,8 @@ enum Headlights {
   HEADLIGHTS_UNKNOWN = 6;
 }
 
+// Mapping from DBC `VAL_ 994 TurnSignal_Left` / `TurnSignal_Right`: 0=OFF, 1=ONCE, 2=ON.
+// Any other value = TURN_SIGNAL_UNKNOWN.
 enum TurnSignal {
   TURN_SIGNAL_UNSPECIFIED = 0;
   TURN_SIGNAL_OFF = 1;

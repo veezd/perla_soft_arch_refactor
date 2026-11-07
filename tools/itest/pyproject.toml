@@ -1,0 +1,29 @@
+[project]
+name = "itest"
+version = "0.1.0"
+description = "Full-stack integration test helpers: SocketCAN frame feeder and gRPC/MQTT assertion client"
+requires-python = ">=3.12"
+dependencies = [
+    "grpcio>=1.70",
+    "protobuf>=6.30",
+]
+
+# python-can and cantools must NOT be added here: python-can's `can` package shadows the
+# generated `can.v1` stubs (see tools/canbus-viewer/src/canbus_viewer/core/dbc.py).
+# Frames are encoded from the plain-text DBC (itest/dbc.py) and sent on a raw AF_CAN socket.
+
+[project.scripts]
+itest = "itest.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/itest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

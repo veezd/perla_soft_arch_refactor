@@ -1,0 +1,86 @@
+# Template, installed by scripts/services.sh as /etc/systemd/system/perla-vehicle-state.service.
+# @BIN@, @USER@ and @CFG_*@ (services.vehicle-state.* in perla.yaml) are filled in on install.
+#
+# Subscribes to can-bridge, runs the domain cores (speed, odometer, battery, energy, faults,
+# vehicle status, display) and serves their results on gRPC (VehicleStateService.Subscribe).
+# Flags that cores add (tasks 12-18) are appended to ExecStart together with their perla.yaml keys.
+# The -faults-suffixes value uses the -flag=value form so an empty list stays valid.
+# -faults-errors-csv: @REPO@ is the repository root; the file is optional (absent = names unknown).
+
+[Unit]
+Description=Perla vehicle state (speed, odometer, battery, energy, faults, display)
+PartOf=perla.target
+# Starts can-bridge too if installed; vehicle-state reconnects on its own when it restarts
+Wants=perla-can-bridge.service
+After=perla-can-bridge.service
+# Never stop restarting
+StartLimitIntervalSec=0
+
+[Service]
+# READY=1 once the gRPC listener is open (bridge and health-monitor may still be down),
+# WATCHDOG=1 while the event loop iterates (it beats at least every 25 ms tick)
+Type=notify
+WatchdogSec=5
+User=@USER@
+# /var/lib/perla (shared with the logger) and /var/lib/perla/state (odometer.json)
+StateDirectory=perla perla/state
+ExecStart=@BIN@ \
+    -addr @CFG_ADDR@ \
+    -bridge-addr @CFG_BRIDGE_ADDR@ \
+    -health-addr @CFG_HEALTH_ADDR@ \
+    -state-dir @CFG_STATE_DIR@ \
+    -faults-suffixes=@CFG_FAULTS_SUFFIXES@ \
+    -log-level @CFG_LOG_LEVEL@ \
+    -speed-left-frame @CFG_SPEED_LEFT_FRAME@ \
+    -speed-left-signal @CFG_SPEED_LEFT_SIGNAL@ \
+    -speed-right-frame @CFG_SPEED_RIGHT_FRAME@ \
+    -speed-right-signal @CFG_SPEED_RIGHT_SIGNAL@ \
+    -kmh-per-rpm @CFG_KMH_PER_RPM@ \
+    -motor-stale-after @CFG_MOTOR_STALE_AFTER@ \
+    -speed-min-publish-interval @CFG_SPEED_MIN_PUBLISH_INTERVAL@ \
+    -battery-frame @CFG_BATTERY_FRAME@ \
+    -battery-signal-voltage @CFG_BATTERY_SIGNAL_VOLTAGE@ \
+    -battery-signal-current @CFG_BATTERY_SIGNAL_CURRENT@ \
+    -battery-signal-soc @CFG_BATTERY_SIGNAL_SOC@ \
+    -battery-signal-soh @CFG_BATTERY_SIGNAL_SOH@ \
+    -battery-signal-status-flags @CFG_BATTERY_SIGNAL_STATUS_FLAGS@ \
+    -battery-current-sign @CFG_BATTERY_CURRENT_SIGN@ \
+    -battery-jk-comm-error-bit @CFG_BATTERY_JK_COMM_ERROR_BIT@ \
+    -battery-stale-after @CFG_BATTERY_STALE_AFTER@ \
+    -odometer-persist-min-delta-km @CFG_ODOMETER_PERSIST_MIN_DELTA_KM@ \
+    -odometer-persist-max-interval @CFG_ODOMETER_PERSIST_MAX_INTERVAL@ \
+    -odometer-max-integration-gap @CFG_ODOMETER_MAX_INTEGRATION_GAP@ \
+    -odometer-max-plausible-km @CFG_ODOMETER_MAX_PLAUSIBLE_KM@ \
+    -odometer-publish-interval @CFG_ODOMETER_PUBLISH_INTERVAL@ \
+    -energy-interval @CFG_ENERGY_INTERVAL@ \
+    -energy-report-period @CFG_ENERGY_REPORT_PERIOD@ \
+    -energy-max-gap @CFG_ENERGY_MAX_GAP@ \
+    -energy-min-distance-km @CFG_ENERGY_MIN_DISTANCE_KM@ \
+    -faults-errors-csv @REPO@/can-db/errors.csv \
+    -faults-raw-fallback=@CFG_FAULTS_RAW_FALLBACK@ \
+    -faults-startup-grace @CFG_FAULTS_STARTUP_GRACE@ \
+    -faults-max-active @CFG_FAULTS_MAX_ACTIVE@ \
+    -faults-auto-clear=@CFG_FAULTS_AUTO_CLEAR@ \
+    -faults-node-silence=@CFG_FAULTS_NODE_SILENCE@ \
+    -status-control-frame @CFG_STATUS_CONTROL_FRAME@ \
+    -status-gear-signal @CFG_STATUS_GEAR_SIGNAL@ \
+    -status-lights-frame @CFG_STATUS_LIGHTS_FRAME@ \
+    -status-gear-stale-after @CFG_STATUS_GEAR_STALE_AFTER@ \
+    -display-min-interval @CFG_DISPLAY_MIN_INTERVAL@ \
+    -display-max-interval @CFG_DISPLAY_MAX_INTERVAL@ \
+    -display-stale-after-speed @CFG_DISPLAY_STALE_AFTER_SPEED@ \
+    -display-stale-after-battery @CFG_DISPLAY_STALE_AFTER_BATTERY@ \
+    -display-stale-after-energy @CFG_DISPLAY_STALE_AFTER_ENERGY@ \
+    -display-stale-after-odometer @CFG_DISPLAY_STALE_AFTER_ODOMETER@ \
+    -display-stale-after-system @CFG_DISPLAY_STALE_AFTER_SYSTEM@ \
+    -display-max-faults @CFG_DISPLAY_MAX_FAULTS@ \
+    -display-max-warnings @CFG_DISPLAY_MAX_WARNINGS@
+Restart=always
+RestartSec=1
+# Derived values for the driver: wins CPU over logging and uplink
+Nice=-5
+# SIGTERM lets the cores flush (the odometer writes its mileage on shutdown)
+TimeoutStopSec=10
+
+[Install]
+WantedBy=perla.target

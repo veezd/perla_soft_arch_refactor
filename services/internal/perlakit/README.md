@@ -46,3 +46,19 @@ concepts. Domain rules live in the services.
   value per key is kept, nothing counted), events are dropped and counted in
   `Dropped()` (total over all subscribers). A cached value always arrives before
   a newer live one of the same key.
+
+## Who uses what
+
+| Package | Used by |
+|---------|---------|
+| `status`, `logging` | every service |
+| `sdnotify` | every long-running service (not the oneshot data-archiver) |
+| `clock` | can-bridge, health-monitor, telemetry-uplink, vehicle-state |
+| `bridgeclient` | data-logger, telemetry-uplink, vehicle-state |
+| `grpcserve` | health-monitor (`Watch`), vehicle-state (`Subscribe`) |
+| `atomicfile` | vehicle-state (`odometer.json`) |
+| `freshness` | not imported by any service yet (the vehicle-state cores compute source ages themselves) |
+
+Domain-specific shared code lives next to it, not in it: `services/internal/candb` (generated DBC
+package with name lookup) and `services/internal/datafiles` (CSV/Parquet file formats shared by
+data-logger and data-archiver).

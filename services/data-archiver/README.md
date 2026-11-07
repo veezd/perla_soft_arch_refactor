@@ -38,7 +38,13 @@ SELECT * FROM '/var/lib/perla/archive/signals/*.parquet' WHERE signal_name = 'St
 - **No overlapping runs.** Leftover temporary files are removed at start. A lock on `<archive_dir>/.lock` stops a manual run from overlapping the timer run.
 - **Independent kinds.** A failure in one kind doesn't block the other. The service exits non-zero and the CSVs stay for the next run.
 
-Disk space isn't managed: Parquet files are kept forever.
+## Disk retention
+
+At the end of every run (also after a failed archiving, since a full disk is a likely cause) the archiver keeps the archive within its disk budget. While free space on the filesystem holding `archive_dir` is below `min_free_pct` (statfs), **or** `max_archive_gb` is set and the Parquet files in `raw/` and `signals/` together exceed it, it deletes the oldest Parquet file and fsyncs the directory. "Oldest" is by the `<from>` time in the file name, across both kinds. Free space is re-read after every delete.
+
+Never deleted: CSV files, files whose window reaches into the last 24 h (`<to>` within 24 h of now), and files whose names don't match `<kind>_<from>_<to>[_n].parquet`. If the limits are still exceeded when nothing deletable is left, the run reports `DEGRADED` with reason `disk low, retention exhausted`; the next run tries again.
+
+Each delete is logged at `warn` and counted in `deleted_for_retention`.
 
 ## Configuration
 
@@ -49,15 +55,20 @@ Settings live in `perla.yaml` under `services.data-archiver` and are filled into
 | `logs_dir` | `-logs-dir` | `/var/lib/perla/logs` (must match data-logger `data_dir`) |
 | `archive_dir` | `-archive-dir` | `/var/lib/perla/archive` |
 | `window` | timer `OnUnitActiveSec` | `4h` (systemd time span) |
+| `min_free_pct` | `-min-free-pct` | `15` (0 = no free-space threshold; must be < 100) |
+| `max_archive_gb` | `-max-archive-gb` | `0` (no cap; GiB, fractions allowed) |
 | `health_addr` | `-health-addr` | `localhost:50053` (health-monitor) |
+
+`-log-level debug|info|warn|error` is also available (no `perla.yaml` key, not passed by the unit). Invalid values exit with code 2.
 
 The timer also fires 5 minutes after boot, so a run missed while the PC was off is caught up.
 
 ## Health report
 
 A run reports once, at the end, to health-monitor as `data-archiver` (`perlakit/status`): `OK`, or
-`FAILED` with the error as reason, with counters `files_in` (CSV files consumed), `rows`,
-`parquet_written` and gauge `duration_s`. The reporter is stopped half a second later so the report
+`DEGRADED` (reason `disk low, retention exhausted`, see above) or `FAILED` with the error as reason,
+with counters `files_in` (CSV files consumed), `rows`, `parquet_written`, `deleted_for_retention`
+and gauge `duration_s`. The reporter is stopped half a second later so the report
 is delivered before the `STOPPING` message. A run skipped because another archiver holds the lock
 reports nothing. health-monitor judges the job by the time since the last `OK` report.
 

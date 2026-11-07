@@ -31,6 +31,8 @@ func main() {
 	logsDir := flag.String("logs-dir", "/var/lib/perla/logs", "data-logger CSV directory (raw/ and signals/ inside)")
 	archiveDir := flag.String("archive-dir", "/var/lib/perla/archive", "Parquet output directory (raw/ and signals/ inside)")
 	healthAddr := flag.String("health-addr", status.DefaultAddr, "health-monitor gRPC address")
+	minFreePct := flag.Float64("min-free-pct", 15, "delete oldest Parquet files while free space on the archive partition is below this percent (0 = off)")
+	maxArchiveGB := flag.Float64("max-archive-gb", 0, "delete oldest Parquet files while the archive is larger than this many GiB (0 = no cap)")
 	logLevel := flag.String("log-level", "info", "debug|info|warn|error")
 	flag.Parse()
 
@@ -38,6 +40,15 @@ func main() {
 		slog.Error("invalid -log-level", "err", err)
 		os.Exit(2)
 	}
+	if *minFreePct < 0 || *minFreePct >= 100 {
+		slog.Error("invalid -min-free-pct, want 0 <= value < 100", "value", *minFreePct)
+		os.Exit(2)
+	}
+	if *maxArchiveGB < 0 {
+		slog.Error("invalid -max-archive-gb, want value >= 0", "value", *maxArchiveGB)
+		os.Exit(2)
+	}
+	ret := retention{minFreePct: *minFreePct, maxArchiveBytes: int64(*maxArchiveGB * (1 << 30))}
 
 	// Zadanie jednorazowe: raport do health-monitor raz, na koncu przebiegu.
 	rep := status.New("data-archiver", "", status.Options{Addr: *healthAddr})
@@ -45,7 +56,7 @@ func main() {
 	go rep.Run(repCtx)
 
 	started := time.Now()
-	res, err := run(*logsDir, *archiveDir)
+	res, err := run(*logsDir, *archiveDir, ret)
 	reportRun(rep, rep.SetState, res, err, time.Since(started))
 	time.Sleep(reportSettle)
 	stopCtx, cancel := context.WithTimeout(context.Background(), reporterStopTimeout)
@@ -59,8 +70,8 @@ func main() {
 	}
 }
 
-// reportRun ustawia liczniki i stan koncowy: OK, albo FAILED z powodem (liczniki pokazuja
-// wtedy, co zdazono zrobic). Przebieg pominiety przez blokade nie jest raportowany.
+// reportRun ustawia liczniki i stan koncowy: OK, DEGRADED (retencja nie zwolnila dosc miejsca)
+// albo FAILED z powodem (liczniki pokazuja wtedy, co zdazono zrobic). Przebieg pominiety przez blokade nie jest raportowany.
 func reportRun(rep *status.Reporter, setState func(healthGrpc.HealthState, string), res runResult, runErr error, took time.Duration) {
 	if res.skipped {
 		return // nic nie zrobiono, wiec to nie jest raport udanego przebiegu
@@ -68,15 +79,21 @@ func reportRun(rep *status.Reporter, setState func(healthGrpc.HealthState, strin
 	rep.Counter("files_in").Add(uint64(res.files))
 	rep.Counter("rows").Add(uint64(res.rows))
 	rep.Counter("parquet_written").Add(uint64(res.parquetWritten))
+	rep.Counter("deleted_for_retention").Add(uint64(res.deletedForRetention))
 	rep.Gauge("duration_s").Set(took.Seconds())
 	if runErr != nil {
 		setState(healthGrpc.HealthState_HEALTH_STATE_FAILED, runErr.Error())
 		return
 	}
+	if res.retentionExhausted {
+		setState(healthGrpc.HealthState_HEALTH_STATE_DEGRADED, reasonRetentionExhausted)
+		return
+	}
 	setState(healthGrpc.HealthState_HEALTH_STATE_OK, "")
 }
 
-func run(logsDir, archiveDir string) (runResult, error) {
+// run archiwizuje oba rodzaje logow, a na koncu stosuje retencje miejsca (ret zerowe = bez retencji).
+func run(logsDir, archiveDir string, ret retention) (runResult, error) {
 	if err := os.MkdirAll(archiveDir, 0o755); err != nil {
 		return runResult{}, err
 	}
@@ -97,7 +114,12 @@ func run(logsDir, archiveDir string) (runResult, error) {
 	total.add(rawRes)
 	sigRes, sigErr := archive(signalFormat, logsDir, archiveDir)
 	total.add(sigRes)
-	return total, errors.Join(rawErr, sigErr)
+
+	// Retencja takze po bledzie archiwizacji: brak miejsca bywa jego przyczyna.
+	retRes, retErr := enforceRetention(archiveDir, ret)
+	total.deletedForRetention = retRes.deleted
+	total.retentionExhausted = retRes.exhausted
+	return total, errors.Join(rawErr, sigErr, retErr)
 }
 
 // lock bierze wylaczna blokade katalogu archiwum (reczne uruchomienie rownolegle z timerem).

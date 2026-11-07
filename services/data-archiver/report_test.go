@@ -44,7 +44,7 @@ func TestRunReturnsWhatItArchived(t *testing.T) {
 		"2026-11-02T08:15:00.123456Z,0x41,F,B,2,V,",
 		"2026-11-02T08:15:01.123456Z,0x41,F,A,3,V,")
 
-	res, err := run(logs, archiveDir)
+	res, err := run(logs, archiveDir, retention{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestRunReturnsWhatItArchived(t *testing.T) {
 }
 
 func TestRunWithNothingToArchiveReturnsZero(t *testing.T) {
-	res, err := run(t.TempDir(), t.TempDir())
+	res, err := run(t.TempDir(), t.TempDir(), retention{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestRunWhileAnotherArchiverHoldsTheLockIsSkipped(t *testing.T) {
 	}
 	defer unlock()
 
-	res, err := run(logs, archiveDir)
+	res, err := run(logs, archiveDir, retention{})
 	if err != nil {
 		t.Fatal(err)
 	}

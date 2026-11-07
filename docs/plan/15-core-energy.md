@@ -51,4 +51,4 @@ apart from the listed differences.
 | 12 | report period | outputs at most every 5 s of sample time |
 
 ## Steps
-- [ ] Tests → fail → implement → wire → commit `feat(vehicle-state): energy window core`.
+- [x] Tests → fail → implement → wire → commit `feat(vehicle-state): energy window core`.

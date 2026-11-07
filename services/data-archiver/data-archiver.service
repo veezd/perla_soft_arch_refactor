@@ -11,7 +11,7 @@ Type=oneshot
 User=@USER@
 # Creates /var/lib/perla owned by @USER@ (shared with perla-data-logger)
 StateDirectory=perla
-ExecStart=@BIN@ -logs-dir @CFG_LOGS_DIR@ -archive-dir @CFG_ARCHIVE_DIR@ -health-addr @CFG_HEALTH_ADDR@
+ExecStart=@BIN@ -logs-dir @CFG_LOGS_DIR@ -archive-dir @CFG_ARCHIVE_DIR@ -min-free-pct @CFG_MIN_FREE_PCT@ -max-archive-gb @CFG_MAX_ARCHIVE_GB@ -health-addr @CFG_HEALTH_ADDR@
 # Background work, must not slow down logging
 Nice=10
 IOSchedulingClass=idle

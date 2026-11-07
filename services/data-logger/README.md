@@ -63,7 +63,7 @@ Settings live in `perla.yaml` under `services.data-logger` and are filled into t
 | `rotate_interval` | `-rotate-interval` | `1h` (UTC aligned, ≥ 1m) |
 | `rotate_size_mb` | `-rotate-size-mb` | `512` |
 
-`-log-level debug|info|warn|error` is also available (an invalid value exits with code 2).
+`-log-level debug|info|warn|error` is also available (an invalid value exits with code 2); it has no `perla.yaml` key and the unit does not pass it.
 
 ## Health and watchdog
 
@@ -88,4 +88,4 @@ sudo scripts/services.sh install data-logger      # as perla-data-logger.service
 scripts/services.sh logs data-logger
 ```
 
-**Requires** can-bridge to treat an `add` with an empty ID list as a subscription to all frames.
+The logger subscribes with an empty `add`, which can-bridge treats as "every DBC frame" (`docs/architecture.md` §5.1).

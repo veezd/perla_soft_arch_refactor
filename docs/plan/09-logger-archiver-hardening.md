@@ -53,6 +53,6 @@ from filling the SSD.
 | 7 | Retention: only files < 24 h old | nothing deleted, DEGRADED reported |
 
 ## Steps
-- [ ] Extract seams needed for testing (time source, statfs function) without changing behaviour.
-- [ ] Tests → fail where behaviour is new (retention) → implement.
-- [ ] Commit `test(logging): cover logger/archiver; feat(data-archiver): disk retention`.
+- [x] Extract seams needed for testing (time source, statfs function) without changing behaviour.
+- [x] Tests → fail where behaviour is new (retention) → implement.
+- [x] Commit `test(logging): cover logger/archiver; feat(data-archiver): disk retention`.

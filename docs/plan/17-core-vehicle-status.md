@@ -45,4 +45,4 @@ a code change must fail this test.
 | 8 | DBC contract test | passes against `can-db/CAN_DB.dbc` |
 
 ## Steps
-- [ ] Tests → fail → implement → wire → commit `feat(vehicle-state): vehicle status core`.
+- [x] Tests → fail → implement → wire → commit `feat(vehicle-state): vehicle status core`.

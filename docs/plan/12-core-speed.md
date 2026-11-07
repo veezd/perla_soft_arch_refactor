@@ -49,4 +49,4 @@ this constant (and `0.010995` for the mean). Keep the constant a flag.
 Port also the speed cases in `/home/igor/ekoenergia/rpi_utilities/tools/tests/tests.py`.
 
 ## Steps
-- [ ] Tests → fail → implement → wire into the loop → commit `feat(vehicle-state): speed core`.
+- [x] Tests → fail → implement → wire into the loop → commit `feat(vehicle-state): speed core`.

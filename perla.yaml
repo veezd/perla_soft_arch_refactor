@@ -45,6 +45,99 @@ services:
     log_level: info
     # health-monitor gRPC address (every service reports its status there)
     health_addr: localhost:50053
+  vehicle-state:
+    # gRPC listen address (VehicleStateService.Subscribe)
+    addr: localhost:50052
+    # can-bridge gRPC address
+    bridge_addr: localhost:50051
+    # health-monitor gRPC address (status reports and the SystemHealth stream)
+    health_addr: localhost:50053
+    # Persistent state (odometer.json); created by StateDirectory= in the unit
+    state_dir: /var/lib/perla/state
+    # Frame name suffixes of fault frames; their IDs are subscribed besides the cores' frames
+    # (comma separated, may be empty)
+    faults_suffixes: _NODE,_EMCY
+    # Fault frames without signals (MPPT_NODE, SmallBMS_NODE): take the code from bytes 0-1 of
+    # raw_data, little-endian (layout still to confirm with electronics)
+    faults_raw_fallback: true
+    # After start, fault events get restored=true for this long (cached frames from can-bridge)
+    faults_startup_grace: 5s
+    # Max active faults, the oldest beyond it are dropped from the list
+    faults_max_active: 64
+    # Optional auto-clear: suffix=duration list (e.g. _NODE=10s); a fault whose frame is not
+    # re-confirmed that long is cleared. Empty = off. Never for event-driven _EMCY frames
+    faults_auto_clear: ""
+    # Optional node silence: frame=period list (e.g. MPPT_NODE=1s); no frame for 3 periods = a
+    # NODE_SILENT fault until the next frame. Empty = off
+    faults_node_silence: ""
+    # debug|info|warn|error
+    log_level: info
+    # Speed core: DBC frame and signal with the left / right motor RPM
+    speed_left_frame: EngineLeft_STATIC_TPDO1
+    speed_left_signal: LeftMotorRPM
+    speed_right_frame: EngineRight_STATIC_TPDO1
+    speed_right_signal: RightMotorRPM
+    # km/h per 1 motor RPM = 2*pi*wheel_radius_m*60/(1000*gear_ratio); 0.35 m and 6:1 give 0.02199
+    kmh_per_rpm: 0.02199
+    # A motor with no frame for longer than this (Go duration) is not used for the speed
+    motor_stale_after: 300ms
+    # Minimum interval between speed updates (Go duration, 50ms = max 20 Hz)
+    speed_min_publish_interval: 50ms
+    # Battery (JK) core: frame and signal names from the DBC
+    battery_frame: BMSMaster_JK_Pack
+    battery_signal_voltage: BMSMaster_JK_PackVoltage
+    battery_signal_current: BMSMaster_JK_PackCurrent
+    battery_signal_soc: BMSMaster_JK_SOC
+    battery_signal_soh: BMSMaster_JK_SOH
+    battery_signal_status_flags: BMSMaster_JK_StatusFlags
+    # current_a = sign * PackCurrent, positive = discharge; the DBC says JK's own sign is
+    # + charging, so -1. Verify on the car (motors driving => power_kw > 0); only 1 or -1
+    battery_current_sign: -1
+    # StatusFlags bit that means JK comm error (values frozen by the BMS)
+    battery_jk_comm_error_bit: 6
+    # No JK frame for this long = stale (NO_FRESH_FRAME), Go duration
+    battery_stale_after: 3s
+    # Energy core: length of the moving window for average power and kWh/km (Go duration)
+    energy_interval: 900s
+    # The window is published at most this often, by sample time (Go duration)
+    energy_report_period: 5s
+    # A longer gap between battery samples is cut out of energy, time and distance (Go duration)
+    energy_max_gap: 5s
+    # kWh/km is only given when the window distance is at least this many km
+    energy_min_distance_km: 0.01
+    # Vehicle status core: gear frame (cycle 100 ms) and its signal, lights frame (event-driven);
+    # the lights signals (Headlights, TurnSignal_Left/Right, Emergency) are fixed in the code
+    status_control_frame: Dashboard_Control
+    status_gear_signal: PRND
+    status_lights_frame: Dashboard_Lights
+    # Gear frame older than this = gear_freshness STALE, Go duration
+    status_gear_stale_after: 500ms
+    # Display core: a new display state is published at most every min_interval (33ms = ~30 Hz,
+    # changes in between are merged) and at least every max_interval (heartbeat, so the screen
+    # can detect a broken link); Go durations
+    display_min_interval: 33ms
+    display_max_interval: 500ms
+    # A group older than this is STALE: speed and battery by the age of their CAN source,
+    # energy by the age of its newest sample, odometer by the age of its publication, system by
+    # the age of the last SystemHealth from health-monitor; Go durations
+    display_stale_after_speed: 500ms
+    display_stale_after_battery: 3s
+    display_stale_after_energy: 15s
+    display_stale_after_odometer: 3s
+    display_stale_after_system: 3s
+    # How many of the newest active faults and of the system warnings the screen shows
+    display_max_faults: 4
+    display_max_warnings: 3
+    # Odometer core: write <state_dir>/odometer.json when this many km are unpersisted
+    odometer_persist_min_delta_km: 0.1
+    # ... or at least this often while any distance is unpersisted (Go duration)
+    odometer_persist_max_interval: 60s
+    # No integration across a gap between speed samples longer than this (Go duration)
+    odometer_max_integration_gap: 1s
+    # A stored mileage at or above this (km) is treated as corrupt
+    odometer_max_plausible_km: 1000000
+    # How often the odometer state is published (Go duration; also right after each write)
+    odometer_publish_interval: 500ms
   telemetry-uplink:
     # can-bridge gRPC address
     bridge_addr: localhost:50051
@@ -79,6 +172,10 @@ services:
     archive_dir: /var/lib/perla/archive
     # How often CSV files are merged into Parquet (systemd time span)
     window: 4h
+    # After each run, delete the oldest Parquet files while free space on the archive partition is below this (percent)
+    min_free_pct: 15
+    # ...or while the archive is larger than this many GiB; 0 = no cap
+    max_archive_gb: 0
     # health-monitor gRPC address
     health_addr: localhost:50053
 

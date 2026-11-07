@@ -127,7 +127,7 @@ echo "== services.sh install/uninstall =="
 SB="$TMP/sb"
 make_sandbox "$SB" || { echo "cannot copy the repo"; exit 1; }
 mkdir -p "$SB/build" "$TMP/units" "$TMP/bin"
-for svc in health-monitor can-bridge data-logger telemetry-uplink data-archiver; do
+for svc in health-monitor can-bridge data-logger telemetry-uplink data-archiver vehicle-state; do
     printf '#!/bin/sh\n' >"$SB/build/$svc"
     chmod +x "$SB/build/$svc"
 done
@@ -145,6 +145,9 @@ HU="$TMP/units/perla-health-monitor.service"
 check "health-monitor unit installed" test -f "$HU"
 check "health-monitor unit: ExecStart rendered" grep -q "^ExecStart=$TMP/bin/perla-health-monitor -addr localhost:50053 -critical=can-bridge,vehicle-state -normal=data-logger,telemetry-uplink -periodic=data-archiver=4h -heartbeat-timeout 3s -can-iface vcan0 -data-dir /var/lib/perla -cpu-temp-warn-c 80 -disk-free-warn-pct 10 -min-plausible-year 2026 -log-level info\$" "$HU"
 check_fails "health-monitor unit: no placeholders left" grep -q '@[A-Z_]*@' "$HU"
+VU="$TMP/units/perla-vehicle-state.service"
+check "vehicle-state unit: @REPO@ rendered as the repo root" grep -q -- "-faults-errors-csv $SB/can-db/errors.csv " "$VU"
+check_fails "vehicle-state unit: no placeholders left" grep -q '@[A-Z_]*@' "$VU"
 check "health-monitor enabled" grep -q '^systemctl enable --quiet perla-health-monitor.service' "$FAKE_LOG"
 check "can-bridge unit: device ordering rendered" grep -q 'sys-subsystem-net-devices-vcan0.device' "$U"
 check_fails "can-bridge unit: no placeholders left" grep -q '@[A-Z_]*@' "$U"

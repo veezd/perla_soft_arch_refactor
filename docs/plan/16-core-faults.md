@@ -64,4 +64,4 @@ changed, cleared. Fixes P5 (faults never cleared, screen hid them blindly after 
 | 13 | Error_Code = −1 or 1.5 | ignored, bad_code=1 |
 
 ## Steps
-- [ ] Tests → fail → implement → wire → commit `feat(vehicle-state): fault lifecycle core`.
+- [x] Tests → fail → implement → wire → commit `feat(vehicle-state): fault lifecycle core`.

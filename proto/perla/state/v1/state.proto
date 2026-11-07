@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package state.v1;
+
+import "battery/v1/battery.proto";
+import "display/v1/display.proto";
+import "faults/v1/faults.proto";
+import "vehicle/v1/vehicle.proto";
+
+service VehicleStateService {
+  // Server-streaming. Sends the latest cached value of every requested state kind
+  // first, then live updates. FAULT_EVENT is an event stream (no cache).
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc Subscribe(SubscribeRequest) returns (stream StateUpdate);
+}
+
+message SubscribeRequest {
+  repeated Kind kinds = 1; // empty = all
+}
+
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  KIND_SPEED = 1;
+  KIND_ODOMETER = 2;
+  KIND_BATTERY = 3;
+  KIND_ENERGY = 4;
+  KIND_FAULTS_ACTIVE = 5;
+  KIND_FAULT_EVENT = 6;
+  KIND_VEHICLE_STATUS = 7;
+  KIND_DISPLAY = 8;
+}
+
+message StateUpdate {
+  oneof value {
+    vehicle.v1.Speed speed = 1;
+    vehicle.v1.Odometer odometer = 2;
+    battery.v1.BatteryPack battery = 3;
+    battery.v1.EnergyWindow energy = 4;
+    faults.v1.ActiveFaults faults_active = 5;
+    faults.v1.FaultEvent fault_event = 6;
+    vehicle.v1.VehicleStatus vehicle_status = 7;
+    display.v1.DisplayState display = 8;
+  }
+}
