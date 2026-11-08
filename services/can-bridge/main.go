@@ -96,7 +96,7 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 
 	mon := newMonitor(clk, rep, rep.SetState)
 	mon.update(bridge.Stats()) // OK od startu, DEGRADED dopiero po silentAfter bez ramek
-	handler := &rx{codec: frameCodec, bridge: bridge, mon: mon}
+	handler := &rx{codec: frameCodec, bridge: bridge, mon: mon, limiter: logging.NewLimiter(clk)}
 
 	slog.Info("can-bridge started", "interface", ifName, "addr", lis.Addr().String())
 	// Gniazdo CAN i listener sa otwarte (polaczenia czekaja w backlogu do startu Serve).

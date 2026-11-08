@@ -10,6 +10,7 @@ import (
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/server"
 	dbcGen "github.com/Eko-Energia/Perla-main/services/internal/candb/gen"
 	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/clock"
+	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/logging"
 	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/status"
 
 	healthGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/health/v1"
@@ -139,7 +140,7 @@ func newTestRx(t *testing.T) (*rx, *status.Reporter) {
 	t.Helper()
 	m, _, _, rep := newTestMonitor(t)
 	c := codec.New(dbcGen.Messages().Database())
-	return &rx{codec: c, bridge: server.NewServer(c, nopTx{}), mon: m}, rep
+	return &rx{codec: c, bridge: server.NewServer(c, nopTx{}), mon: m, limiter: logging.NewLimiter(nil)}, rep
 }
 
 type nopTx struct{}
@@ -165,5 +166,18 @@ func TestRxCountsEveryFrameAndOnlyRealDecodeErrors(t *testing.T) {
 	}
 	if got := rep.Counter("decode_errors").Load(); got != 1 {
 		t.Fatalf("decode_errors = %d, want 1 (unknown id and RTR are not errors)", got)
+	}
+}
+
+// Limiter ogranicza tylko logi: licznik decode_errors rosnie przy kazdej zlej ramce.
+func TestRxDecodeErrorsCountedEvenWhenLogSuppressed(t *testing.T) {
+	r, rep := newTestRx(t)
+	bad := dbcGen.NewSafeState_AccVal().SetAccVal_TrueVal(1).Frame()
+	bad.Length = 1
+	for i := range 3 {
+		r.handle(canbus.Received{Frame: bad, Wall: time.Now(), MonoNs: int64(i + 1)})
+	}
+	if got := rep.Counter("decode_errors").Load(); got != 3 {
+		t.Fatalf("decode_errors = %d, want 3", got)
 	}
 }

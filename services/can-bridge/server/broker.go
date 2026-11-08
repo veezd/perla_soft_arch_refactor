@@ -148,14 +148,18 @@ func (b *broker) stats() brokerStats {
 // najswiezsza ramke z wybranych zrodel. Dziala tez dla ID juz subskrybowanych,
 // wiec ponowne Add dziala jak odswiezenie.
 func (b *broker) subscribe(sub *subscriber, ids []uint32, sources sourceMask) {
+	var logs []dropLog
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	for _, id := range ids {
 		sub.ids[id] = sources
 		if latest, ok := b.latest(id, sources); ok {
-			deliver(sub, latest.resp)
+			if n := deliver(sub, latest.resp); n != 0 {
+				logs = append(logs, dropLog{sub.peer, n})
+			}
 		}
 	}
+	b.mu.Unlock()
+	logDrops(logs)
 }
 
 func (b *broker) latest(id uint32, sources sourceMask) (cached, bool) {
@@ -187,8 +191,8 @@ func (b *broker) publish(f *canGrpc.Frame, source canGrpc.FrameSource) {
 	resp := &canGrpc.SubscribeResponse{Frame: f, Source: source}
 	mask := maskOf(source)
 
+	var logs []dropLog // alokowane tylko, gdy jest co zalogowac
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.seq++
 	if mask == maskTransmitted {
 		b.transmitted[f.GetId()] = cached{resp: resp, seq: b.seq}
@@ -197,18 +201,40 @@ func (b *broker) publish(f *canGrpc.Frame, source canGrpc.FrameSource) {
 	}
 	for sub := range b.subs {
 		if sub.ids[f.GetId()]&mask != 0 {
-			deliver(sub, resp)
+			if n := deliver(sub, resp); n != 0 {
+				logs = append(logs, dropLog{sub.peer, n})
+			}
 		}
+	}
+	b.mu.Unlock()
+	logDrops(logs)
+}
+
+// deliver wysyla ramke do kanalu klienta bez blokowania. Gdy kanal jest pelny, ramka jest
+// gubiona i liczona; zwraca wtedy nowa sume zgubionych, jesli warto ja zalogowac
+// (pierwsza i co 1000.), inaczej 0. Wolana pod b.mu, wiec sama nie loguje.
+func deliver(sub *subscriber, resp *canGrpc.SubscribeResponse) (logDropped uint64) {
+	select {
+	case sub.frames <- resp:
+		return 0
+	default:
+		if n := sub.dropped.Add(1); n == 1 || n%1000 == 0 {
+			return n
+		}
+		return 0
 	}
 }
 
-func deliver(sub *subscriber, resp *canGrpc.SubscribeResponse) {
-	select {
-	case sub.frames <- resp:
-	default:
-		if n := sub.dropped.Add(1); n == 1 || n%1000 == 0 {
-			slog.Warn("subscriber too slow, dropping frames", "peer", sub.peer, "dropped_total", n)
-		}
+// dropLog to ostrzezenie o wolnym kliencie odlozone do zalogowania po zwolnieniu b.mu:
+// zapis do journala moze blokowac, a pod mutexem zatrzymalby petle odbioru z CAN.
+type dropLog struct {
+	peer  string
+	total uint64
+}
+
+func logDrops(logs []dropLog) {
+	for _, l := range logs {
+		slog.Warn("subscriber too slow, dropping frames", "peer", l.peer, "dropped_total", l.total)
 	}
 }
 

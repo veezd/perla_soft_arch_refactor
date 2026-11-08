@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/server"
 	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/clock"
+	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/logging"
 	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/sdnotify"
 	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/status"
 
@@ -97,9 +99,10 @@ func (m *monitor) update(s server.Stats) {
 
 // rx to obsluga ramki z magistrali: dekodowanie i publikacja do subskrybentow.
 type rx struct {
-	codec  *codec.Codec
-	bridge *server.CanBridgeServer
-	mon    *monitor
+	codec   *codec.Codec
+	bridge  *server.CanBridgeServer
+	mon     *monitor
+	limiter *logging.Limiter // ostrzezenia o bledach dekodowania: jedno na ID na okno limitera
 }
 
 func (r *rx) handle(rcv canbus.Received) {
@@ -113,7 +116,11 @@ func (r *rx) handle(rcv canbus.Received) {
 		// ramki spoza DBC sa na magistrali normalne, nie zasmiecamy journala
 		if !errors.Is(err, codec.ErrUnknownFrame) {
 			r.mon.onDecodeError()
-			slog.Warn("failed to decode frame", "frame", f.String(), "err", err)
+			// Zapis do journala jest synchroniczny w petli odbioru: wezel wysylajacy zla ramke
+			// 100 razy/s nie moze zasypac journala ani spowalniac odbioru. Licznik rosnie zawsze.
+			if ok, suppressed := r.limiter.Allow("decode:" + strconv.FormatUint(uint64(f.ID), 16)); ok {
+				slog.Warn("failed to decode frame", "frame", f.String(), "err", err, "suppressed", suppressed)
+			}
 		}
 		return
 	}
