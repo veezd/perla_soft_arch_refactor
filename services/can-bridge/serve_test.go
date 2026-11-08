@@ -102,3 +102,12 @@ func TestServeFinalHealthIncludesLastFrames(t *testing.T) {
 		t.Fatalf("frames_rx after stop = %d, want %d", got, n)
 	}
 }
+
+// Stop tuz po starcie (zanim goroutyna z grpc.Server.Serve ruszy) to nadal czyste zatrzymanie:
+// Serve zwraca wtedy grpc.ErrServerStopped, co nie jest bledem uslugi.
+func TestServeStopRightAfterStartIsClean(t *testing.T) {
+	for range 200 {
+		fx := startServe(t)
+		fx.stop(t, shutdownGrace+3*time.Second)
+	}
+}

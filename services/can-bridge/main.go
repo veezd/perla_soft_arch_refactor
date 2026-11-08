@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log/slog"
 	"net"
@@ -134,7 +135,12 @@ func serveOn(ctx context.Context, bus bridge.Bus, lis net.Listener, clk clock.Cl
 		return br.Run(ctx)
 	})
 	g.Go(func() error {
-		return grpcServer.Serve(lis)
+		// ErrServerStopped: stop przyszedl, zanim Serve ruszyl (np. SIGTERM tuz po starcie).
+		// Zwraca go tylko nasz stopGRPC, wiec to czyste zatrzymanie, a nie blad uslugi.
+		if err := grpcServer.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			return err
+		}
+		return nil
 	})
 	g.Go(func() error {
 		sdnotify.Watchdog(ctx, br.Alive)
