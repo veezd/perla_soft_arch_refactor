@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	// Jak czesto monitor przelicza stan i liczniki (wiek ostatniej ramki w gauge ma ta rozdzielczosc).
-	monitorInterval = 500 * time.Millisecond
+	// Jak czesto przeliczany jest stan zdrowia i liczniki (wiek ostatniej ramki w gauge ma ta rozdzielczosc).
+	healthInterval = 500 * time.Millisecond
 	// Ile czasu przy zatrzymaniu dajemy reporterowi na wyslanie STOPPING.
 	reporterStopTimeout = 2 * time.Second
 	// Po FAILED dajemy reporterowi chwile na wyslanie stanu, zanim proces sie zakonczy.
@@ -112,8 +112,8 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 	grpcServer := grpc.NewServer(grpc.MaxRecvMsgSize(maxRequestBytes))
 	canGrpc.RegisterCanBridgeServiceServer(grpcServer, server.NewServer(br))
 
-	mon := newMonitor(clk, rep, rep.SetState)
-	mon.update(br.Stats()) // OK od startu, DEGRADED dopiero po silentAfter bez ramek
+	health := newHealthSink(rep, rep.SetState)
+	health.apply(br.Stats(), clk.Mono()) // OK od startu, DEGRADED dopiero po silentAfter bez ramek
 
 	slog.Info("can-bridge started", "interface", ifName, "addr", lis.Addr().String())
 	// Gniazdo CAN i listener sa otwarte (polaczenia czekaja w backlogu do startu Serve).
@@ -131,12 +131,12 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 		return nil
 	})
 	g.Go(func() error {
-		t := time.NewTicker(monitorInterval)
+		t := time.NewTicker(healthInterval)
 		defer t.Stop()
 		for {
 			select {
 			case <-t.C:
-				mon.update(br.Stats())
+				health.apply(br.Stats(), clk.Mono())
 			case <-ctx.Done():
 				return nil
 			}
