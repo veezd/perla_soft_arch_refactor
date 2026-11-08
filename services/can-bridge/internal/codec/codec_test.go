@@ -147,6 +147,49 @@ func TestDecodeUnknown(t *testing.T) {
 	}
 }
 
+func dashboardControlFrame(t testing.TB) can.Frame {
+	t.Helper()
+	f, err := newCodec().Encode(&canGrpc.Frame{
+		Id:      dbcGen.Messages().Dashboard_Control.ID,
+		Signals: []*canGrpc.Signal{{Name: "PRND", Value: 1}, {Name: "Absolute_Encoder", Value: 540}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// Dekodowanie jest na goracej sciezce: Frame, slice wskaznikow, jedna tablica sygnalow,
+// RawData i Timestamp, niezaleznie od liczby sygnalow.
+func TestDecodeAllocations(t *testing.T) {
+	c := newCodec()
+	f := dashboardControlFrame(t)
+	if n := len(dbcGen.Messages().Dashboard_Control.Signals); n < 3 {
+		t.Fatalf("test assumes Dashboard_Control has at least 3 signals, DBC has %d", n)
+	}
+	at := time.Unix(1700000000, 0)
+	allocs := testing.AllocsPerRun(200, func() {
+		if _, err := c.Decode(f, at, 1); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs > 5 {
+		t.Fatalf("Decode allocations = %v, want <= 5", allocs)
+	}
+}
+
+func BenchmarkDecode(b *testing.B) {
+	c := newCodec()
+	f := dashboardControlFrame(b)
+	at := time.Unix(1700000000, 0)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := c.Decode(f, at, 1); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 // received_mono_ns jest przepisywany bez zmian, a timestamp zostaje czasem sciennym.
 func TestDecodeMonotonicTime(t *testing.T) {
 	c := newCodec()

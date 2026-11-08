@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log/slog"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/bridge"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/canbus"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/server"
@@ -27,13 +29,17 @@ import (
 )
 
 const (
-	// Jak czesto monitor przelicza stan i liczniki (wiek ostatniej ramki w gauge ma ta rozdzielczosc).
-	monitorInterval = 500 * time.Millisecond
+	// Jak czesto przeliczany jest stan zdrowia i liczniki (wiek ostatniej ramki w gauge ma ta rozdzielczosc).
+	healthInterval = 500 * time.Millisecond
 	// Ile czasu przy zatrzymaniu dajemy reporterowi na wyslanie STOPPING.
 	reporterStopTimeout = 2 * time.Second
 	// Po FAILED dajemy reporterowi chwile na wyslanie stanu, zanim proces sie zakonczy.
 	failedFlushDelay = 300 * time.Millisecond
 )
+
+// shutdownGrace to czas na zakonczenie trwajacych wywolan gRPC przy zatrzymaniu, potem
+// polaczenia sa zamykane twardo (jak perlakit/grpcserve.Serve w innych uslugach).
+var shutdownGrace = 2 * time.Second
 
 func main() {
 	ifName := flag.String("i", "vcan0", "Interface name (can*,vcan*)")
@@ -45,6 +51,24 @@ func main() {
 	if err := logging.Setup(*logLevel); err != nil {
 		slog.Error("invalid -log-level", "err", err)
 		os.Exit(2)
+	}
+	// ADR 0008: kazda flaga jest sprawdzana przy starcie, zla konfiguracja = kod 2.
+	for _, check := range []struct {
+		flag string
+		err  error
+	}{
+		{"-i", validateInterface(*ifName)},
+		{"-addr", validateAddr(*addr)},
+		{"-health-addr", validateAddr(*healthAddr)},
+	} {
+		if check.err != nil {
+			slog.Error("invalid flag", "flag", check.flag, "err", check.err)
+			os.Exit(2)
+		}
+	}
+	if !isLoopback(*addr) {
+		// ADR 0002: brak autoryzacji jest akceptowany tylko dlatego, ze endpointy sa lokalne.
+		slog.Warn("gRPC listens on a non-loopback address; Transmit has no authentication (ADR 0002)", "addr", *addr)
 	}
 
 	// Przy bledzie konczymy z kodem != 0, systemd (Restart=always) podniesie usluge ponownie.
@@ -88,38 +112,47 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 	if err != nil {
 		return err
 	}
-
-	frameCodec := codec.New(dbcGen.Messages().Database())
-	bridge := server.NewServer(frameCodec, bus)
-	grpcServer := grpc.NewServer()
-	canGrpc.RegisterCanBridgeServiceServer(grpcServer, bridge)
-
-	mon := newMonitor(clk, rep, rep.SetState)
-	mon.update(bridge.Stats()) // OK od startu, DEGRADED dopiero po silentAfter bez ramek
-	handler := &rx{codec: frameCodec, bridge: bridge, mon: mon}
-
 	slog.Info("can-bridge started", "interface", ifName, "addr", lis.Addr().String())
+	return serveOn(ctx, bus, lis, clk, rep)
+}
+
+// serveOn to cala praca uslugi na otwartej magistrali i listenerze, az do anulowania ctx
+// albo bledu (magistrali, serwera gRPC). Wydzielone z serve, zeby testy uruchamialy je
+// z bridgetest.Bus i bufconn.
+func serveOn(ctx context.Context, bus bridge.Bus, lis net.Listener, clk clock.Clock, rep *status.Reporter) error {
+	br := bridge.New(codec.New(dbcGen.Messages().Database()), bus, bridge.Options{Clock: clk})
+	grpcServer := grpc.NewServer(grpc.MaxRecvMsgSize(maxRequestBytes))
+	canGrpc.RegisterCanBridgeServiceServer(grpcServer, server.NewServer(br))
+
+	health := newHealthSink(rep, rep.SetState)
+	health.apply(br.Stats(), clk.Mono()) // OK od startu, DEGRADED dopiero po silentAfter bez ramek
+
 	// Gniazdo CAN i listener sa otwarte (polaczenia czekaja w backlogu do startu Serve).
 	sdnotify.Ready()
 
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		return bus.Receive(ctx, handler.handle, mon.onIdle)
+		return br.Run(ctx)
 	})
 	g.Go(func() error {
-		return grpcServer.Serve(lis)
-	})
-	g.Go(func() error {
-		sdnotify.Watchdog(ctx, mon.alive)
+		// ErrServerStopped: stop przyszedl, zanim Serve ruszyl (np. SIGTERM tuz po starcie).
+		// Zwraca go tylko nasz stopGRPC, wiec to czyste zatrzymanie, a nie blad uslugi.
+		if err := grpcServer.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			return err
+		}
 		return nil
 	})
 	g.Go(func() error {
-		t := time.NewTicker(monitorInterval)
+		sdnotify.Watchdog(ctx, br.Alive)
+		return nil
+	})
+	g.Go(func() error {
+		t := time.NewTicker(healthInterval)
 		defer t.Stop()
 		for {
 			select {
 			case <-t.C:
-				mon.update(bridge.Stats())
+				health.apply(br.Stats(), clk.Mono())
 			case <-ctx.Done():
 				return nil
 			}
@@ -129,9 +162,31 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 		<-ctx.Done()
 		slog.Info("shutting down")
 		sdnotify.Stopping()
-		bridge.Shutdown()
-		grpcServer.GracefulStop()
+		br.Shutdown() // konczy strumienie Subscribe, inaczej GracefulStop czekalby na nie
+		stopGRPC(grpcServer, shutdownGrace)
 		return nil
 	})
-	return g.Wait()
+	err := g.Wait()
+	// Liczniki trafiaja do reportera co healthInterval; ostatnia migawka, zeby raport
+	// STOPPING/FAILED zawieral takze ramki z ostatnich ms przed zatrzymaniem.
+	health.apply(br.Stats(), clk.Mono())
+	return err
+}
+
+// stopGRPC robi graceful stop, a po grace zamyka polaczenia twardo. Strumien klienta, ktory
+// przestal czytac, blokuje stream.Send na kontroli przeplywu HTTP/2 i nie widzi Shutdown,
+// wiec sam GracefulStop czekalby na niego bez konca (do timeoutu systemd i SIGKILL).
+func stopGRPC(srv *grpc.Server, grace time.Duration) {
+	stopped := make(chan struct{})
+	go func() {
+		srv.GracefulStop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(grace):
+		slog.Warn("graceful gRPC stop timed out, closing connections", "grace", grace)
+		srv.Stop()
+		<-stopped
+	}
 }

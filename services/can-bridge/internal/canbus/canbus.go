@@ -9,8 +9,10 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"go.einride.tech/can"
 	"go.einride.tech/can/pkg/socketcan"
@@ -28,6 +30,16 @@ type Bus struct {
 	txConn net.Conn
 	txMu   sync.Mutex // Transmitter ustawia write deadline na wspolnym gniezdzie
 	tx     *socketcan.Transmitter
+
+	kernelDropped atomic.Uint64 // ostatnia wartosc SO_RXQ_OVFL z gniazda rx (suma od otwarcia)
+}
+
+// Received to ramka odczytana z gniazda rx razem z chwila i pochodzeniem odbioru.
+type Received struct {
+	Frame  can.Frame
+	Wall   time.Time // czas scienny zdjety zaraz po recvmsg (Frame.timestamp)
+	MonoNs int64     // CLOCK_MONOTONIC zdjety zaraz po recvmsg (Frame.received_mono_ns)
+	Local  bool      // ramka nadana z tego hosta (MSG_DONTROUTE)
 }
 
 func Open(ctx context.Context, ifName string) (*Bus, error) {
@@ -58,6 +70,12 @@ func openRaw(ifName string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("socket: %w", err)
 	}
+	// Kernel dopisuje do kazdej wiadomosci licznik ramek zgubionych przez pelny bufor gniazda
+	// (cmsg pojawia sie dopiero po pierwszej zgubionej ramce), dzieki temu straty sa widoczne.
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RXQ_OVFL, 1); err != nil {
+		unix.Close(fd)
+		return nil, fmt.Errorf("setsockopt SO_RXQ_OVFL: %w", err)
+	}
 	if err := unix.Bind(fd, &unix.SockaddrCAN{Ifindex: ifi.Index}); err != nil {
 		unix.Close(fd)
 		return nil, fmt.Errorf("bind: %w", err)
@@ -69,18 +87,20 @@ func openRaw(ifName string) (*os.File, error) {
 const ReadTimeout = time.Second
 
 // Receive blokuje i wywoluje handle dla kazdej odebranej ramki az do anulowania ctx
-// (zwraca nil) albo bledu gniazda, np. interfejs down (zwraca blad). local jest true
-// dla ramek nadanych z tego hosta. receivedMonoNs to CLOCK_MONOTONIC zdjety zaraz po Recvmsg.
-// Gdy przez ReadTimeout nie przyjdzie zadna ramka, wywolywane jest onIdle (moze byc nil),
-// dzieki czemu petla odbioru jest widocznie zywa takze na cichej magistrali (watchdog).
-func (b *Bus) Receive(ctx context.Context, handle func(f can.Frame, receivedAt time.Time, receivedMonoNs int64, local bool), onIdle func()) error {
+// (zwraca nil) albo bledu gniazda, np. interfejs down (zwraca blad). Czas scienny
+// i CLOCK_MONOTONIC sa zdejmowane zaraz po Recvmsg. Gdy przez ReadTimeout nie przyjdzie
+// zadna ramka, wywolywane jest onIdle (moze byc nil), dzieki czemu petla odbioru jest
+// widocznie zywa takze na cichej magistrali (watchdog).
+func (b *Bus) Receive(ctx context.Context, handle func(Received), onIdle func()) error {
 	stop := context.AfterFunc(ctx, func() { b.rx.Close() }) // odblokowuje Read
 	defer stop()
 
 	buf := make([]byte, unix.CAN_MTU)
+	oob := make([]byte, unix.CmsgSpace(4)) // jeden cmsg SO_RXQ_OVFL (uint32)
 	for {
-		var n, flags int
+		var n, oobn, flags int
 		var recvErr error
+		var wall time.Time
 		var mono unix.Timespec
 		var monoErr error
 		if err := b.rx.SetReadDeadline(time.Now().Add(ReadTimeout)); err != nil {
@@ -90,12 +110,13 @@ func (b *Bus) Receive(ctx context.Context, handle func(f can.Frame, receivedAt t
 			return fmt.Errorf("set read deadline: %w", err)
 		}
 		err := b.rxConn.Read(func(fd uintptr) bool {
-			n, _, flags, _, recvErr = unix.Recvmsg(int(fd), buf, nil, 0)
+			n, oobn, flags, _, recvErr = unix.Recvmsg(int(fd), buf, oob, 0)
 			if errors.Is(recvErr, unix.EAGAIN) {
 				return false
 			}
-			// zaraz po Recvmsg, zeby czas jak najmniej odbiegal od chwili odbioru
+			// zaraz po Recvmsg, zeby czasy jak najmniej odbiegaly od chwili odbioru
 			monoErr = unix.ClockGettime(unix.CLOCK_MONOTONIC, &mono)
+			wall = time.Now()
 			return true
 		})
 		if ctx.Err() != nil {
@@ -116,13 +137,45 @@ func (b *Bus) Receive(ctx context.Context, handle func(f can.Frame, receivedAt t
 		if err != nil {
 			return fmt.Errorf("receive: %w", err)
 		}
+		if oobn > 0 {
+			if dropped, ok := parseDropCount(oob[:oobn]); ok {
+				b.kernelDropped.Store(uint64(dropped))
+			}
+		}
 
 		f, ok := parseFrame(buf[:n])
 		if !ok {
 			continue
 		}
-		handle(f, time.Now(), mono.Nano(), flags&unix.MSG_DONTROUTE != 0)
+		handle(Received{Frame: f, Wall: wall, MonoNs: mono.Nano(), Local: flags&unix.MSG_DONTROUTE != 0})
 	}
+}
+
+// KernelDropped zwraca liczbe ramek zgubionych przez kernel na gniezdzie rx od jego otwarcia
+// (pelny bufor odbiorczy, np. gdy petla odbioru sie przyciela). Bezpieczne z wielu goroutine.
+func (b *Bus) KernelDropped() uint64 { return b.kernelDropped.Load() }
+
+// parseDropCount wyciaga licznik SO_RXQ_OVFL z danych pomocniczych recvmsg. Czyta naglowki
+// cmsg w miejscu, bez alokacji: po pierwszej zgubionej ramce kernel dolacza ten cmsg do kazdej
+// kolejnej wiadomosci, a wtedy petla odbioru juz nie nadaza.
+func parseDropCount(oob []byte) (uint32, bool) {
+	hdrLen := unix.CmsgLen(0)
+	for len(oob) >= unix.SizeofCmsghdr {
+		h := (*unix.Cmsghdr)(unsafe.Pointer(&oob[0]))
+		msgLen := int(h.Len)
+		if msgLen < hdrLen || msgLen > len(oob) {
+			return 0, false // uszkodzony albo uciety naglowek
+		}
+		if h.Level == unix.SOL_SOCKET && h.Type == unix.SO_RXQ_OVFL && msgLen >= hdrLen+4 {
+			return binary.NativeEndian.Uint32(oob[hdrLen : hdrLen+4]), true
+		}
+		next := unix.CmsgSpace(msgLen - hdrLen)
+		if next > len(oob) {
+			break
+		}
+		oob = oob[next:]
+	}
+	return 0, false
 }
 
 // parseFrame czyta struct can_frame z linux/can.h. Ramki bledow i niepoprawne sa pomijane

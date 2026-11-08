@@ -1,7 +1,8 @@
-package server
+package bridge
 
 import (
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -86,6 +87,8 @@ type broker struct {
 	transmitted map[uint32]cached
 	seq         uint64
 
+	all         []uint32            // wszystkie ID wiadomosci z DBC, rosnaco; tylko do odczytu
+	known       map[uint32]struct{} // zbior all; tylko do odczytu, wiec czytany bez mu
 	bufferSize  int
 	droppedGone uint64 // ramki zgubione dla juz rozlaczonych subskrybentow, pod mu
 
@@ -93,16 +96,36 @@ type broker struct {
 	closeOnce sync.Once
 }
 
-// maxSnapshot to maksymalna liczba ramek w snapshocie (liczba wiadomosci w DBC, jedna
-// ramka na ID), bufor klienta miesci pelny snapshot plus ruch live.
-func newBroker(maxSnapshot int) *broker {
+// ids to wszystkie ID wiadomosci z DBC: tylko je mozna subskrybowac, a pusta lista ID
+// w subscribe oznacza je wszystkie. Snapshot ma najwyzej jedna ramke na ID, wiec bufor
+// klienta miesci pelny snapshot plus ruch live.
+func newBroker(ids []uint32) *broker {
+	all := slices.Sorted(slices.Values(ids))
+	known := make(map[uint32]struct{}, len(all))
+	for _, id := range all {
+		known[id] = struct{}{}
+	}
 	return &broker{
 		subs:        make(map[*subscriber]struct{}),
 		received:    make(map[uint32]cached),
 		transmitted: make(map[uint32]cached),
-		bufferSize:  liveBuffer + maxSnapshot,
+		all:         all,
+		known:       known,
+		bufferSize:  liveBuffer + len(all),
 		done:        make(chan struct{}),
 	}
+}
+
+// splitKnown dzieli ids na znane z DBC i nieznane, zachowujac kolejnosc. Wolana bez mu.
+func (b *broker) splitKnown(ids []uint32) (known, unknown []uint32) {
+	for _, id := range ids {
+		if _, ok := b.known[id]; ok {
+			known = append(known, id)
+		} else {
+			unknown = append(unknown, id)
+		}
+	}
+	return known, unknown
 }
 
 func (b *broker) add(peer string) *subscriber {
@@ -146,16 +169,32 @@ func (b *broker) stats() brokerStats {
 
 // subscribe ustawia zrodla dla ID (nadpisuje poprzednie) i od razu kolejkuje jedna,
 // najswiezsza ramke z wybranych zrodel. Dziala tez dla ID juz subskrybowanych,
-// wiec ponowne Add dziala jak odswiezenie.
-func (b *broker) subscribe(sub *subscriber, ids []uint32, sources sourceMask) {
+// wiec ponowne Add dziala jak odswiezenie. Puste ids = wszystkie wiadomosci z DBC.
+// ID spoza DBC sa pomijane i zwracane w unknown (do ostrzezenia w logu).
+func (b *broker) subscribe(sub *subscriber, ids []uint32, sources sourceMask) (unknown []uint32) {
+	if len(ids) == 0 {
+		ids = b.all
+	} else {
+		ids, unknown = b.splitKnown(ids)
+	}
+	var logs []dropLog
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	if _, ok := b.subs[sub]; !ok {
+		// strumien juz zamkniety (goroutyna zadan moze jeszcze konczyc prace): nic nie robimy
+		b.mu.Unlock()
+		return unknown
+	}
 	for _, id := range ids {
 		sub.ids[id] = sources
 		if latest, ok := b.latest(id, sources); ok {
-			deliver(sub, latest.resp)
+			if n := deliver(sub, latest.resp); n != 0 {
+				logs = append(logs, dropLog{sub.peer, n})
+			}
 		}
 	}
+	b.mu.Unlock()
+	logDrops(logs)
+	return unknown
 }
 
 func (b *broker) latest(id uint32, sources sourceMask) (cached, bool) {
@@ -173,7 +212,13 @@ func (b *broker) latest(id uint32, sources sourceMask) (cached, bool) {
 	return best, best.resp != nil
 }
 
+// unsubscribe usuwa ID ze wszystkich zrodel. ID spoza DBC sa odfiltrowane przed wzieciem
+// mu, zeby dluga lista od klienta nie zatrzymywala publikacji.
 func (b *broker) unsubscribe(sub *subscriber, ids []uint32) {
+	ids, _ = b.splitKnown(ids)
+	if len(ids) == 0 {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, id := range ids {
@@ -187,8 +232,8 @@ func (b *broker) publish(f *canGrpc.Frame, source canGrpc.FrameSource) {
 	resp := &canGrpc.SubscribeResponse{Frame: f, Source: source}
 	mask := maskOf(source)
 
+	var logs []dropLog // alokowane tylko, gdy jest co zalogowac
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.seq++
 	if mask == maskTransmitted {
 		b.transmitted[f.GetId()] = cached{resp: resp, seq: b.seq}
@@ -197,18 +242,40 @@ func (b *broker) publish(f *canGrpc.Frame, source canGrpc.FrameSource) {
 	}
 	for sub := range b.subs {
 		if sub.ids[f.GetId()]&mask != 0 {
-			deliver(sub, resp)
+			if n := deliver(sub, resp); n != 0 {
+				logs = append(logs, dropLog{sub.peer, n})
+			}
 		}
+	}
+	b.mu.Unlock()
+	logDrops(logs)
+}
+
+// deliver wysyla ramke do kanalu klienta bez blokowania. Gdy kanal jest pelny, ramka jest
+// gubiona i liczona; zwraca wtedy nowa sume zgubionych, jesli warto ja zalogowac
+// (pierwsza i co 1000.), inaczej 0. Wolana pod b.mu, wiec sama nie loguje.
+func deliver(sub *subscriber, resp *canGrpc.SubscribeResponse) (logDropped uint64) {
+	select {
+	case sub.frames <- resp:
+		return 0
+	default:
+		if n := sub.dropped.Add(1); n == 1 || n%1000 == 0 {
+			return n
+		}
+		return 0
 	}
 }
 
-func deliver(sub *subscriber, resp *canGrpc.SubscribeResponse) {
-	select {
-	case sub.frames <- resp:
-	default:
-		if n := sub.dropped.Add(1); n == 1 || n%1000 == 0 {
-			slog.Warn("subscriber too slow, dropping frames", "peer", sub.peer, "dropped_total", n)
-		}
+// dropLog to ostrzezenie o wolnym kliencie odlozone do zalogowania po zwolnieniu b.mu:
+// zapis do journala moze blokowac, a pod mutexem zatrzymalby petle odbioru z CAN.
+type dropLog struct {
+	peer  string
+	total uint64
+}
+
+func logDrops(logs []dropLog) {
+	for _, l := range logs {
+		slog.Warn("subscriber too slow, dropping frames", "peer", l.peer, "dropped_total", l.total)
 	}
 }
 

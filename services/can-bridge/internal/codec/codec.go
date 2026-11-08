@@ -68,17 +68,19 @@ func (c *Codec) Decode(f can.Frame, receivedAt time.Time, receivedMonoNs int64) 
 			f.ID, m.desc.Name, f.IsExtended, f.Length, m.desc.IsExtended, m.desc.Length)
 	}
 
-	signals := make([]*canGrpc.Signal, 0, len(m.desc.Signals))
-	for _, sig := range m.desc.Signals {
-		s := &canGrpc.Signal{
-			Name:  sig.Name,
-			Value: sig.UnmarshalPhysical(f.Data),
-			Unit:  sig.Unit,
-		}
+	// Jedna alokacja na wszystkie sygnaly ramki zamiast osobnej na kazdy (goraca sciezka,
+	// do ~4000 ramek/s). Pola ustawiane w miejscu, wartosci Signal nigdy nie sa kopiowane.
+	backing := make([]canGrpc.Signal, len(m.desc.Signals))
+	signals := make([]*canGrpc.Signal, len(m.desc.Signals))
+	for i, sig := range m.desc.Signals {
+		s := &backing[i]
+		s.Name = sig.Name
+		s.Value = sig.UnmarshalPhysical(f.Data)
+		s.Unit = sig.Unit
 		if label, ok := sig.UnmarshalValueDescription(f.Data); ok {
 			s.Label = label
 		}
-		signals = append(signals, s)
+		signals[i] = s
 	}
 
 	return &canGrpc.Frame{

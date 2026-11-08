@@ -6,6 +6,7 @@ import (
 	"net"
 	"testing"
 	"time"
+	"unsafe"
 
 	"go.einride.tech/can"
 	"golang.org/x/sys/unix"
@@ -73,20 +74,17 @@ func TestReceiveMonotonicTime(t *testing.T) {
 	}
 	defer bus.Close()
 
-	type got struct {
-		id   uint32
-		mono int64
-	}
-	received := make(chan got, 16)
-	go bus.Receive(ctx, func(f can.Frame, _ time.Time, mono int64, _ bool) {
+	received := make(chan Received, 16)
+	go bus.Receive(ctx, func(r Received) {
 		select {
-		case received <- got{f.ID, mono}:
+		case received <- r:
 		default:
 		}
 	}, nil)
 
 	const id = 0x5A5
 	before := monotonicNs(t)
+	wallBefore := time.Now()
 	deadline := time.After(3 * time.Second)
 	for {
 		if err := bus.Transmit(ctx, can.Frame{ID: id, Length: 1}); err != nil {
@@ -94,12 +92,15 @@ func TestReceiveMonotonicTime(t *testing.T) {
 		}
 		select {
 		case g := <-received:
-			if g.id != id {
+			if g.Frame.ID != id {
 				continue
 			}
 			after := monotonicNs(t)
-			if g.mono < before || g.mono > after {
-				t.Fatalf("mono = %d, want within [%d, %d]", g.mono, before, after)
+			if g.MonoNs < before || g.MonoNs > after {
+				t.Fatalf("mono = %d, want within [%d, %d]", g.MonoNs, before, after)
+			}
+			if g.Wall.Before(wallBefore) || g.Wall.After(time.Now()) {
+				t.Fatalf("wall = %v, want between %v and now", g.Wall, wallBefore)
 			}
 			return
 		case <-time.After(50 * time.Millisecond):
@@ -136,7 +137,7 @@ func TestReceiveTicksOnSilentBus(t *testing.T) {
 	ticks := make(chan time.Time, 8)
 	done := make(chan error, 1)
 	go func() {
-		done <- bus.Receive(ctx, func(can.Frame, time.Time, int64, bool) {}, func() { ticks <- time.Now() })
+		done <- bus.Receive(ctx, func(Received) {}, func() { ticks <- time.Now() })
 	}()
 
 	var first time.Time
@@ -179,10 +180,58 @@ func TestReceiveCancelIsNeverAnError(t *testing.T) {
 			t.Skipf("cannot open %s: %v", ifName, err)
 		}
 		cancel()
-		if err := bus.Receive(ctx, func(can.Frame, time.Time, int64, bool) {}, nil); err != nil {
+		if err := bus.Receive(ctx, func(Received) {}, nil); err != nil {
 			bus.Close()
 			t.Fatalf("iteration %d: Receive after cancel = %v, want nil", i, err)
 		}
 		bus.Close()
+	}
+}
+
+// cmsg buduje dane pomocnicze recvmsg z jednym komunikatem (level, typ) i 4 bajtami danych.
+func cmsg(level, typ int32, value uint32) []byte {
+	b := make([]byte, unix.CmsgSpace(4))
+	h := (*unix.Cmsghdr)(unsafe.Pointer(&b[0]))
+	h.Level = level
+	h.Type = typ
+	h.SetLen(unix.CmsgLen(4))
+	binary.NativeEndian.PutUint32(b[unix.CmsgLen(0):], value)
+	return b
+}
+
+func TestParseDropCount(t *testing.T) {
+	ovfl := cmsg(unix.SOL_SOCKET, unix.SO_RXQ_OVFL, 7)
+	tests := []struct {
+		name string
+		oob  []byte
+		want uint32
+		ok   bool
+	}{
+		{name: "rxq overflow", oob: ovfl, want: 7, ok: true},
+		{name: "other cmsg type", oob: cmsg(unix.SOL_SOCKET, unix.SCM_RIGHTS, 7)},
+		{name: "empty", oob: nil},
+		{name: "truncated", oob: ovfl[:unix.CmsgLen(0)-1]},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := parseDropCount(tt.oob)
+			if got != tt.want || ok != tt.ok {
+				t.Fatalf("parseDropCount() = %d, %t; want %d, %t", got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+// Po pierwszej zgubionej ramce kernel dolacza cmsg do kazdej kolejnej, wiec parsowanie jest
+// na goracej sciezce dokladnie wtedy, gdy petla odbioru nie nadaza: nie moze alokowac.
+func TestParseDropCountDoesNotAllocate(t *testing.T) {
+	oob := cmsg(unix.SOL_SOCKET, unix.SO_RXQ_OVFL, 7)
+	allocs := testing.AllocsPerRun(100, func() {
+		if n, ok := parseDropCount(oob); !ok || n != 7 {
+			t.Fatalf("parseDropCount() = %d, %t", n, ok)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("parseDropCount allocations = %v, want 0", allocs)
 	}
 }
