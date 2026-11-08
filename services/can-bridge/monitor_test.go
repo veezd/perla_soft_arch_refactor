@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/canbus"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/server"
 	dbcGen "github.com/Eko-Energia/Perla-main/services/internal/candb/gen"
@@ -150,14 +151,14 @@ func TestRxCountsEveryFrameAndOnlyRealDecodeErrors(t *testing.T) {
 	now := time.Now()
 
 	good := dbcGen.NewSafeState_AccVal().SetAccVal_TrueVal(1).Frame()
-	r.handle(good, now, 1, false)
-	r.handle(good, now, 2, true) // sent from this host, still seen on the socket
-	r.handle(can.Frame{ID: 0x7FF, Length: 1}, now, 3, false)
-	r.handle(can.Frame{ID: 0x40, IsRemote: true}, now, 4, false)
+	r.handle(canbus.Received{Frame: good, Wall: now, MonoNs: 1})
+	r.handle(canbus.Received{Frame: good, Wall: now, MonoNs: 2, Local: true}) // sent from this host, still seen on the socket
+	r.handle(canbus.Received{Frame: can.Frame{ID: 0x7FF, Length: 1}, Wall: now, MonoNs: 3})
+	r.handle(canbus.Received{Frame: can.Frame{ID: 0x40, IsRemote: true}, Wall: now, MonoNs: 4})
 
 	badLen := good
 	badLen.Length = 1
-	r.handle(badLen, now, 5, false)
+	r.handle(canbus.Received{Frame: badLen, Wall: now, MonoNs: 5})
 
 	if got := rep.Counter("frames_rx").Load(); got != 5 {
 		t.Fatalf("frames_rx = %d, want 5 (every frame on the socket)", got)

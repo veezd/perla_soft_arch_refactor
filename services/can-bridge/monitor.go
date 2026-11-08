@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/canbus"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/server"
 	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/clock"
@@ -14,8 +15,6 @@ import (
 
 	canGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1"
 	healthGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/health/v1"
-
-	"go.einride.tech/can"
 )
 
 // Po tylu sekundach bez ramki zglaszamy DEGRADED. Cicha magistrala (np. auto stoi
@@ -103,12 +102,13 @@ type rx struct {
 	mon    *monitor
 }
 
-func (r *rx) handle(f can.Frame, receivedAt time.Time, receivedMonoNs int64, local bool) {
+func (r *rx) handle(rcv canbus.Received) {
+	f := rcv.Frame
 	r.mon.onFrame()
 	if f.IsRemote {
 		return // ramki RTR nie niosa sygnalow
 	}
-	decoded, err := r.codec.Decode(f, receivedAt, receivedMonoNs)
+	decoded, err := r.codec.Decode(f, rcv.Wall, rcv.MonoNs)
 	if err != nil {
 		// ramki spoza DBC sa na magistrali normalne, nie zasmiecamy journala
 		if !errors.Is(err, codec.ErrUnknownFrame) {
@@ -118,7 +118,7 @@ func (r *rx) handle(f can.Frame, receivedAt time.Time, receivedMonoNs int64, loc
 		return
 	}
 	source := canGrpc.FrameSource_FRAME_SOURCE_RECEIVED
-	if local {
+	if rcv.Local {
 		source = canGrpc.FrameSource_FRAME_SOURCE_TRANSMITTED
 	}
 	r.bridge.Publish(decoded, source)
