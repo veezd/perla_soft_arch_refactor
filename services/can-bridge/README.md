@@ -3,6 +3,8 @@
 The only process that touches the CAN bus (ADR 0001). Reads SocketCAN frames, decodes
 them with the DBC and serves them over gRPC (`can.v1.CanBridgeService`); `Transmit`
 encodes a frame and writes it to the bus. API semantics: `docs/architecture.md` §5.1.
+Code structure and invariants: [docs/architecture.md](docs/architecture.md); refactoring
+candidates: [docs/architecture-review.md](docs/architecture-review.md).
 
 ## Subscribe
 
