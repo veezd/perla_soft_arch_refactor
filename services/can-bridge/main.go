@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/bridge"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/canbus"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/server"
@@ -107,14 +108,12 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 		return err
 	}
 
-	frameCodec := codec.New(dbcGen.Messages().Database())
-	bridge := server.NewServer(frameCodec, bus)
+	br := bridge.New(codec.New(dbcGen.Messages().Database()), bus, bridge.Options{Clock: clk})
 	grpcServer := grpc.NewServer(grpc.MaxRecvMsgSize(maxRequestBytes))
-	canGrpc.RegisterCanBridgeServiceServer(grpcServer, bridge)
+	canGrpc.RegisterCanBridgeServiceServer(grpcServer, server.NewServer(br))
 
 	mon := newMonitor(clk, rep, rep.SetState)
-	mon.update(bridge.Stats()) // OK od startu, DEGRADED dopiero po silentAfter bez ramek
-	handler := &rx{codec: frameCodec, bridge: bridge, mon: mon, limiter: logging.NewLimiter(clk)}
+	mon.update(br.Stats()) // OK od startu, DEGRADED dopiero po silentAfter bez ramek
 
 	slog.Info("can-bridge started", "interface", ifName, "addr", lis.Addr().String())
 	// Gniazdo CAN i listener sa otwarte (polaczenia czekaja w backlogu do startu Serve).
@@ -122,13 +121,13 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		return bus.Receive(ctx, handler.handle, mon.onIdle)
+		return br.Run(ctx)
 	})
 	g.Go(func() error {
 		return grpcServer.Serve(lis)
 	})
 	g.Go(func() error {
-		sdnotify.Watchdog(ctx, mon.alive)
+		sdnotify.Watchdog(ctx, br.Alive)
 		return nil
 	})
 	g.Go(func() error {
@@ -137,7 +136,7 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 		for {
 			select {
 			case <-t.C:
-				mon.update(bridge.Stats())
+				mon.update(br.Stats())
 			case <-ctx.Done():
 				return nil
 			}
@@ -147,7 +146,7 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 		<-ctx.Done()
 		slog.Info("shutting down")
 		sdnotify.Stopping()
-		bridge.Shutdown()
+		br.Shutdown() // konczy strumienie Subscribe, inaczej GracefulStop czekalby na nie
 		grpcServer.GracefulStop()
 		return nil
 	})

@@ -2,11 +2,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/bridge"
+	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/bridge/bridgetest"
+	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/canbus"
 	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
 	dbcGen "github.com/Eko-Energia/Perla-main/services/internal/candb/gen"
 
@@ -20,30 +23,24 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
-type fakeTransmitter struct {
-	mu     sync.Mutex
-	frames []can.Frame
-}
+// Semantyka subskrypcji i sciezki ramki jest testowana w internal/bridge. Tu tylko mechanika
+// strumienia gRPC: wysylka, zadania add/remove, kody bledow, zakonczenie przy Shutdown.
 
-func (t *fakeTransmitter) Transmit(_ context.Context, f can.Frame) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.frames = append(t.frames, f)
-	return nil
-}
-
-func startServer(t *testing.T) (*CanBridgeServer, *fakeTransmitter, canGrpc.CanBridgeServiceClient) {
+func startServer(t *testing.T) (*bridge.Bridge, *bridgetest.Bus, canGrpc.CanBridgeServiceClient) {
 	t.Helper()
-	tx := &fakeTransmitter{}
-	bridge := NewServer(codec.New(dbcGen.Messages().Database()), tx)
+	bus := bridgetest.New()
+	br := bridge.New(codec.New(dbcGen.Messages().Database()), bus, bridge.Options{})
+	runCtx, stopRun := context.WithCancel(context.Background())
+	go br.Run(runCtx)
 
 	lis := bufconn.Listen(1 << 20)
 	srv := grpc.NewServer()
-	canGrpc.RegisterCanBridgeServiceServer(srv, bridge)
+	canGrpc.RegisterCanBridgeServiceServer(srv, NewServer(br))
 	go srv.Serve(lis)
 	t.Cleanup(func() {
-		bridge.Shutdown()
+		br.Shutdown()
 		srv.GracefulStop()
+		stopRun()
 	})
 
 	conn, err := grpc.NewClient("passthrough:///bufnet",
@@ -53,15 +50,22 @@ func startServer(t *testing.T) (*CanBridgeServer, *fakeTransmitter, canGrpc.CanB
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	return bridge, tx, canGrpc.NewCanBridgeServiceClient(conn)
+	return br, bus, canGrpc.NewCanBridgeServiceClient(conn)
 }
 
-const (
-	received    = canGrpc.FrameSource_FRAME_SOURCE_RECEIVED
-	transmitted = canGrpc.FrameSource_FRAME_SOURCE_TRANSMITTED
-)
+// inject podaje na magistrale ramke DBC o danym ID, oznaczona pierwszym bajtem danych.
+func inject(bus *bridgetest.Bus, id uint32, mark byte) {
+	for _, m := range dbcGen.Messages().Database().Messages {
+		if m.ID == id {
+			f := can.Frame{ID: id, Length: m.Length, IsExtended: m.IsExtended}
+			f.Data[0] = mark
+			bus.Inject(canbus.Received{Frame: f, Wall: time.Now(), MonoNs: 1})
+			return
+		}
+	}
+	panic("id not in DBC")
+}
 
-// subscribe otwiera strumien i subskrybuje ids z obu zrodel.
 func subscribe(t *testing.T, client canGrpc.CanBridgeServiceClient, ids ...uint32) canGrpc.CanBridgeService_SubscribeClient {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -70,14 +74,14 @@ func subscribe(t *testing.T, client canGrpc.CanBridgeServiceClient, ids ...uint3
 	if err != nil {
 		t.Fatal(err)
 	}
-	add(t, stream, ids, nil)
+	add(t, stream, ids)
 	return stream
 }
 
-func add(t *testing.T, stream canGrpc.CanBridgeService_SubscribeClient, ids []uint32, sources []canGrpc.FrameSource) {
+func add(t *testing.T, stream canGrpc.CanBridgeService_SubscribeClient, ids []uint32) {
 	t.Helper()
 	send(t, stream, &canGrpc.SubscribeRequest{Action: &canGrpc.SubscribeRequest_Add{
-		Add: &canGrpc.Subscription{Ids: ids, Sources: sources},
+		Add: &canGrpc.Subscription{Ids: ids},
 	}})
 }
 
@@ -88,54 +92,72 @@ func send(t *testing.T, stream canGrpc.CanBridgeService_SubscribeClient, req *ca
 	}
 }
 
-func recvID(t *testing.T, stream canGrpc.CanBridgeService_SubscribeClient) uint32 {
+// recvFrame zwraca ID i pierwszy bajt danych kolejnej ramki strumienia.
+func recvFrame(t *testing.T, stream canGrpc.CanBridgeService_SubscribeClient) (uint32, byte) {
 	t.Helper()
 	resp, err := stream.Recv()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return resp.GetFrame().GetId()
+	return resp.GetFrame().GetId(), resp.GetFrame().GetRawData()[0]
+}
+
+func expectFrame(t *testing.T, stream canGrpc.CanBridgeService_SubscribeClient, wantID uint32, wantMark byte) {
+	t.Helper()
+	if id, mark := recvFrame(t, stream); id != wantID || mark != wantMark {
+		t.Fatalf("got 0x%X [%d], want 0x%X [%d]", id, mark, wantID, wantMark)
+	}
 }
 
 // Synchronizacja bez zagladania do brokera: ramka opublikowana przed add wraca jako snapshot,
 // a zadania jednego strumienia sa przetwarzane po kolei.
 func TestSubscribeFanOutAndFiltering(t *testing.T) {
-	bridge, _, client := startServer(t)
+	_, bus, client := startServer(t)
 	accVal := dbcGen.Messages().SafeState_AccVal.ID
 	control := dbcGen.Messages().Dashboard_Control.ID
-	bridge.Publish(&canGrpc.Frame{Id: accVal}, received)
-	bridge.Publish(&canGrpc.Frame{Id: control}, received)
+	inject(bus, accVal, 1)
+	inject(bus, control, 2)
 
 	// 0x7FF nie ma w DBC: ma byc pominiete, a poprawne ID z tego zadania zasubskrybowane
 	a := subscribe(t, client, accVal, 0x7FF)
 	b := subscribe(t, client, accVal, control)
-	expectIDs(t, a, accVal)
-	expectIDs(t, b, accVal, control)
+	expectFrame(t, a, accVal, 1)
+	expectFrame(t, b, accVal, 1)
+	expectFrame(t, b, control, 2)
 
-	bridge.Publish(&canGrpc.Frame{Id: accVal}, received)
-	if got := recvID(t, a); got != accVal {
-		t.Fatalf("a got 0x%X, want 0x%X", got, accVal)
-	}
-	if got := recvID(t, b); got != accVal {
-		t.Fatalf("b got 0x%X, want 0x%X", got, accVal)
-	}
+	inject(bus, accVal, 3)
+	expectFrame(t, a, accVal, 3)
+	expectFrame(t, b, accVal, 3)
 
 	send(t, b, &canGrpc.SubscribeRequest{Action: &canGrpc.SubscribeRequest_Remove{Remove: &canGrpc.FrameIds{Ids: []uint32{accVal}}}})
-	add(t, b, []uint32{control}, nil) // po snapshocie control remove jest juz przetworzone
-	expectIDs(t, b, control)
+	add(t, b, []uint32{control}) // po snapshocie control remove jest juz przetworzone
+	expectFrame(t, b, control, 2)
 
-	bridge.Publish(&canGrpc.Frame{Id: accVal}, received)
-	bridge.Publish(&canGrpc.Frame{Id: control}, received)
-	if got := recvID(t, a); got != accVal {
-		t.Fatalf("a got 0x%X, want 0x%X", got, accVal)
-	}
-	if got := recvID(t, b); got != control {
-		t.Fatalf("b got 0x%X after unsubscribing, want 0x%X", got, control)
-	}
+	inject(bus, accVal, 4)
+	inject(bus, control, 5)
+	expectFrame(t, a, accVal, 4)
+	expectFrame(t, b, control, 5)
+}
+
+func TestSubscribeGetsLatestCachedFrame(t *testing.T) {
+	_, bus, client := startServer(t)
+	accVal := dbcGen.Messages().SafeState_AccVal.ID
+	control := dbcGen.Messages().Dashboard_Control.ID
+
+	inject(bus, accVal, 1)
+	inject(bus, accVal, 2)
+	inject(bus, control, 9)
+
+	stream := subscribe(t, client, accVal)
+	expectFrame(t, stream, accVal, 2)
+
+	inject(bus, control, 10) // niesubskrybowane
+	inject(bus, accVal, 3)
+	expectFrame(t, stream, accVal, 3)
 }
 
 func TestTransmit(t *testing.T) {
-	_, tx, client := startServer(t)
+	_, bus, client := startServer(t)
 	ctx := context.Background()
 
 	_, err := client.Transmit(ctx, &canGrpc.TransmitRequest{Frame: &canGrpc.Frame{
@@ -146,117 +168,57 @@ func TestTransmit(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := dbcGen.NewSafeState_AccVal().SetAccVal_TrueVal(7.25).Frame()
-	if len(tx.frames) != 1 || tx.frames[0] != want {
-		t.Fatalf("transmitted %v, want [%v]", tx.frames, want)
+	if got := bus.Transmitted(); len(got) != 1 || got[0] != want {
+		t.Fatalf("transmitted %v, want [%v]", got, want)
 	}
 
 	_, err = client.Transmit(ctx, &canGrpc.TransmitRequest{Frame: &canGrpc.Frame{Id: 0x7FF}})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("unknown id: got %v, want InvalidArgument", err)
 	}
+
+	bus.SetTransmitError(errors.New("bus off"))
+	_, err = client.Transmit(ctx, &canGrpc.TransmitRequest{Frame: &canGrpc.Frame{Id: dbcGen.Messages().SafeState_AccVal.ID}})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("bus error: got %v, want Unavailable", err)
+	}
 }
 
 func TestShutdownEndsStreams(t *testing.T) {
-	bridge, _, client := startServer(t)
-	stream := subscribe(t, client, dbcGen.Messages().SafeState_AccVal.ID)
-	bridge.Shutdown()
+	br, bus, client := startServer(t)
+	accVal := dbcGen.Messages().SafeState_AccVal.ID
+	inject(bus, accVal, 1)
+	stream := subscribe(t, client, accVal)
+	expectFrame(t, stream, accVal, 1)
+
+	br.Shutdown()
 	if _, err := stream.Recv(); status.Code(err) != codes.Unavailable {
 		t.Fatalf("Recv() after Shutdown: got %v, want Unavailable", err)
 	}
 }
 
-func TestSubscribeGetsLatestCachedFrame(t *testing.T) {
-	bridge, _, client := startServer(t)
+// Zamkniecie strumienia przez klienta zwalnia subskrypcje.
+func TestClosedStreamReleasesSubscription(t *testing.T) {
+	br, bus, client := startServer(t)
 	accVal := dbcGen.Messages().SafeState_AccVal.ID
-	control := dbcGen.Messages().Dashboard_Control.ID
+	inject(bus, accVal, 1)
 
-	// ramki przed jakimkolwiek klientem, cache ma trzymac tylko najnowsza
-	bridge.Publish(&canGrpc.Frame{Id: accVal, RawData: []byte{1}}, received)
-	bridge.Publish(&canGrpc.Frame{Id: accVal, RawData: []byte{2}}, received)
-	bridge.Publish(&canGrpc.Frame{Id: control, RawData: []byte{9}}, received)
-
-	stream := subscribe(t, client, accVal)
-	resp, err := stream.Recv()
+	ctx, cancel := context.WithCancel(context.Background())
+	stream, err := client.Subscribe(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := resp.GetFrame(); got.GetId() != accVal || got.GetRawData()[0] != 2 {
-		t.Fatalf("first frame = %v, want latest cached 0x%X with data [2]", got, accVal)
+	add(t, stream, []uint32{accVal})
+	expectFrame(t, stream, accVal, 1)
+	if got := br.Stats().Subscribers; got != 1 {
+		t.Fatalf("Subscribers = %d, want 1", got)
 	}
 
-	// po snapshocie normalnie leci ruch live, a control (niesubskrybowany) nie
-	bridge.Publish(&canGrpc.Frame{Id: control, RawData: []byte{10}}, received)
-	bridge.Publish(&canGrpc.Frame{Id: accVal, RawData: []byte{3}}, received)
-	resp, err = stream.Recv()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := resp.GetFrame(); got.GetId() != accVal || got.GetRawData()[0] != 3 {
-		t.Fatalf("second frame = %v, want live 0x%X with data [3]", got, accVal)
-	}
-}
-
-// expectIDs odbiera len(want) ramek i sprawdza, ze przyszly dokladnie te ID (w dowolnej kolejnosci).
-func expectIDs(t *testing.T, stream canGrpc.CanBridgeService_SubscribeClient, want ...uint32) {
-	t.Helper()
-	pending := make(map[uint32]bool, len(want))
-	for _, id := range want {
-		pending[id] = true
-	}
-	for range want {
-		got := recvID(t, stream)
-		if !pending[got] {
-			t.Fatalf("got frame 0x%X, want one of %v", got, pending)
-		}
-		delete(pending, got)
-	}
-}
-
-// Stats zasila liczniki w status reporterze: aktywni subskrybenci, ramki nadane
-// przez Transmit i ramki zgubione dla wolnych subskrybentow (suma, rosnaca).
-func TestStatsCountsSubscribersAndSuccessfulTransmits(t *testing.T) {
-	bridge, _, client := startServer(t)
-	ctx := context.Background()
-
-	if got := bridge.Stats(); got != (Stats{}) {
-		t.Fatalf("fresh server Stats() = %+v, want zero", got)
-	}
-
-	id := dbcGen.Messages().SafeState_AccVal.ID
-	streamCtx, cancelStream := context.WithCancel(ctx)
-	defer cancelStream()
-	stream, err := client.Subscribe(streamCtx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	add(t, stream, []uint32{id}, nil)
+	cancel()
 	deadline := time.Now().Add(2 * time.Second)
-	for bridge.Stats().Subscribers != 1 {
+	for br.Stats().Subscribers != 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("Subscribers = %d, want 1", bridge.Stats().Subscribers)
-		}
-		time.Sleep(time.Millisecond)
-	}
-
-	ok := &canGrpc.TransmitRequest{Frame: &canGrpc.Frame{
-		Id:      id,
-		Signals: []*canGrpc.Signal{{Name: "AccVal_TrueVal", Value: 1}},
-	}}
-	if _, err := client.Transmit(ctx, ok); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client.Transmit(ctx, &canGrpc.TransmitRequest{Frame: &canGrpc.Frame{Id: 0x7FF}}); err == nil {
-		t.Fatal("transmit of unknown id succeeded")
-	}
-	if got := bridge.Stats().Transmitted; got != 1 {
-		t.Fatalf("Transmitted = %d, want 1 (rejected request must not count)", got)
-	}
-
-	cancelStream()
-	deadline = time.Now().Add(2 * time.Second)
-	for bridge.Stats().Subscribers != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("Subscribers = %d after client closed, want 0", bridge.Stats().Subscribers)
+			t.Fatalf("Subscribers = %d after the client closed, want 0", br.Stats().Subscribers)
 		}
 		time.Sleep(time.Millisecond)
 	}

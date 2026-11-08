@@ -1,3 +1,5 @@
+// Package server to adapter gRPC can.v1.CanBridgeService nad bridge.Bridge: obsluga
+// strumienia Subscribe, mapowanie bledow Transmit na kody gRPC i logi klientow.
 package server
 
 import (
@@ -7,78 +9,42 @@ import (
 	"io"
 	"log/slog"
 	"strings"
-	"sync/atomic"
-	"time"
 
-	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/codec"
+	"github.com/Eko-Energia/Perla-main/services/can-bridge/internal/bridge"
 
 	canGrpc "github.com/Eko-Energia/Perla-main/services/grpc-gen/can/v1"
 
-	"go.einride.tech/can"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
 
-// Gorny limit czasu zapisu jednej ramki, gdy klient nie podal krotszego deadline'u.
-const transmitTimeout = time.Second
-
-type Transmitter interface {
-	Transmit(ctx context.Context, f can.Frame) error
-}
-
 type CanBridgeServer struct {
 	canGrpc.UnimplementedCanBridgeServiceServer
-	codec  *codec.Codec
-	tx     Transmitter
-	broker *broker
-
-	transmitted atomic.Uint64
+	bridge *bridge.Bridge
 }
 
-// Stats to migawka liczb dla status reportera.
-type Stats struct {
-	Subscribers int    // aktywne strumienie Subscribe
-	Transmitted uint64 // ramki zapisane na magistrale przez Transmit
-	Dropped     uint64 // ramki zgubione dla wolnych subskrybentow (suma, rosnaca)
-}
-
-func (s *CanBridgeServer) Stats() Stats {
-	b := s.broker.stats()
-	return Stats{Subscribers: b.Subscribers, Transmitted: s.transmitted.Load(), Dropped: b.Dropped}
-}
-
-func NewServer(c *codec.Codec, tx Transmitter) *CanBridgeServer {
-	return &CanBridgeServer{codec: c, tx: tx, broker: newBroker(c.IDs())}
-}
-
-// Publish zapamietuje ramke jako ostatnia znana dla jej zrodla i przekazuje ja klientom,
-// ktorzy subskrybuja to ID z tego zrodla. Nie blokuje.
-func (s *CanBridgeServer) Publish(f *canGrpc.Frame, source canGrpc.FrameSource) {
-	s.broker.publish(f, source)
-}
-
-// Shutdown konczy aktywne strumienie Subscribe. Wywolac przed grpc.Server.GracefulStop.
-func (s *CanBridgeServer) Shutdown() {
-	s.broker.close()
+func NewServer(b *bridge.Bridge) *CanBridgeServer {
+	return &CanBridgeServer{bridge: b}
 }
 
 func (s *CanBridgeServer) Subscribe(stream canGrpc.CanBridgeService_SubscribeServer) error {
 	ctx := stream.Context()
-	sub := s.broker.add(peerAddr(ctx))
-	defer s.broker.remove(sub)
+	peer := peerAddr(ctx)
+	sub := s.bridge.Subscribe(peer)
+	defer sub.Close()
 
-	slog.Info("subscriber connected", "peer", sub.peer)
+	slog.Info("subscriber connected", "peer", peer)
 	defer func() {
-		slog.Info("subscriber disconnected", "peer", sub.peer, "dropped_total", sub.dropped.Load())
+		slog.Info("subscriber disconnected", "peer", peer, "dropped_total", sub.Dropped())
 	}()
 
 	recvErr := make(chan error, 1)
-	go func() { recvErr <- s.handleRequests(stream, sub) }()
+	go func() { recvErr <- handleRequests(stream, sub, peer) }()
 
 	for {
 		select {
-		case resp := <-sub.frames:
+		case resp := <-sub.Frames():
 			if err := stream.Send(resp); err != nil {
 				return err
 			}
@@ -89,13 +55,14 @@ func (s *CanBridgeServer) Subscribe(stream canGrpc.CanBridgeService_SubscribeSer
 			recvErr = nil // klient zamknal strone wysylajaca, dalej dostaje ramki
 		case <-ctx.Done():
 			return status.FromContextError(ctx.Err()).Err()
-		case <-s.broker.done:
+		case <-s.bridge.Done():
 			return status.Error(codes.Unavailable, "can-bridge is shutting down")
 		}
 	}
 }
 
-func (s *CanBridgeServer) handleRequests(stream canGrpc.CanBridgeService_SubscribeServer, sub *subscriber) error {
+func handleRequests(stream canGrpc.CanBridgeService_SubscribeServer, sub *bridge.Subscription, peer string) error {
+	debug := slog.Default().Enabled(stream.Context(), slog.LevelDebug)
 	for {
 		req, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -107,41 +74,34 @@ func (s *CanBridgeServer) handleRequests(stream canGrpc.CanBridgeService_Subscri
 
 		switch action := req.GetAction().(type) {
 		case *canGrpc.SubscribeRequest_Add:
-			sources := sourcesMask(action.Add.GetSources())
-			ids := action.Add.GetIds()
-			if unknown := s.broker.subscribe(sub, ids, sources); len(unknown) > 0 {
-				slog.Warn("ignoring subscription to frame ids not in DBC", "peer", sub.peer, "ids", hexIDs(unknown))
+			ids, sources := action.Add.GetIds(), action.Add.GetSources()
+			if unknown := sub.Add(ids, sources); len(unknown) > 0 {
+				slog.Warn("ignoring subscription to frame ids not in DBC", "peer", peer, "ids", hexIDs(unknown))
 			}
-			if len(ids) == 0 {
-				slog.Debug("subscribed", "peer", sub.peer, "ids", "all", "sources", sources)
-			} else if slog.Default().Enabled(stream.Context(), slog.LevelDebug) {
-				slog.Debug("subscribed", "peer", sub.peer, "ids", hexIDs(ids), "sources", sources)
+			if debug {
+				slog.Debug("subscribed", "peer", peer, "ids", idsForLog(ids), "sources", sources)
 			}
 		case *canGrpc.SubscribeRequest_Remove:
-			s.broker.unsubscribe(sub, action.Remove.GetIds())
-			if slog.Default().Enabled(stream.Context(), slog.LevelDebug) {
-				slog.Debug("unsubscribed", "peer", sub.peer, "ids", hexIDs(action.Remove.GetIds()))
+			sub.Remove(action.Remove.GetIds())
+			if debug {
+				slog.Debug("unsubscribed", "peer", peer, "ids", hexIDs(action.Remove.GetIds()))
 			}
 		default:
-			slog.Warn("ignoring subscribe request without action", "peer", sub.peer)
+			slog.Warn("ignoring subscribe request without action", "peer", peer)
 		}
 	}
 }
 
 func (s *CanBridgeServer) Transmit(ctx context.Context, req *canGrpc.TransmitRequest) (*canGrpc.TransmitResponse, error) {
-	f, err := s.codec.Encode(req.GetFrame())
-	if err != nil {
+	f, err := s.bridge.Transmit(ctx, req.GetFrame())
+	if errors.Is(err, bridge.ErrInvalidFrame) {
 		slog.Warn("rejected transmit request", "peer", peerAddr(ctx), "err", err)
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, transmitTimeout)
-	defer cancel()
-	if err := s.tx.Transmit(ctx, f); err != nil {
+	if err != nil {
 		slog.Error("transmit failed", "peer", peerAddr(ctx), "frame", f.String(), "err", err)
 		return nil, status.Errorf(codes.Unavailable, "transmit frame 0x%X: %v", f.ID, err)
 	}
-	s.transmitted.Add(1)
 	return &canGrpc.TransmitResponse{}, nil
 }
 
@@ -150,6 +110,13 @@ func peerAddr(ctx context.Context) string {
 		return p.Addr.String()
 	}
 	return "unknown"
+}
+
+func idsForLog(ids []uint32) string {
+	if len(ids) == 0 {
+		return "all"
+	}
+	return hexIDs(ids)
 }
 
 func hexIDs(ids []uint32) string {

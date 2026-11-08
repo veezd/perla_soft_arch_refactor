@@ -1,4 +1,4 @@
-package server
+package bridge
 
 import (
 	"log/slog"
@@ -179,6 +179,11 @@ func (b *broker) subscribe(sub *subscriber, ids []uint32, sources sourceMask) (u
 	}
 	var logs []dropLog
 	b.mu.Lock()
+	if _, ok := b.subs[sub]; !ok {
+		// strumien juz zamkniety (goroutyna zadan moze jeszcze konczyc prace): nic nie robimy
+		b.mu.Unlock()
+		return unknown
+	}
 	for _, id := range ids {
 		sub.ids[id] = sources
 		if latest, ok := b.latest(id, sources); ok {
