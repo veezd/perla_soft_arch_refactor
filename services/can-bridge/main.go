@@ -36,6 +36,10 @@ const (
 	failedFlushDelay = 300 * time.Millisecond
 )
 
+// shutdownGrace to czas na zakonczenie trwajacych wywolan gRPC przy zatrzymaniu, potem
+// polaczenia sa zamykane twardo (jak perlakit/grpcserve.Serve w innych uslugach).
+var shutdownGrace = 2 * time.Second
+
 func main() {
 	ifName := flag.String("i", "vcan0", "Interface name (can*,vcan*)")
 	addr := flag.String("addr", "localhost:50051", "gRPC listen address")
@@ -107,7 +111,14 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 	if err != nil {
 		return err
 	}
+	slog.Info("can-bridge started", "interface", ifName, "addr", lis.Addr().String())
+	return serveOn(ctx, bus, lis, clk, rep)
+}
 
+// serveOn to cala praca uslugi na otwartej magistrali i listenerze, az do anulowania ctx
+// albo bledu (magistrali, serwera gRPC). Wydzielone z serve, zeby testy uruchamialy je
+// z bridgetest.Bus i bufconn.
+func serveOn(ctx context.Context, bus bridge.Bus, lis net.Listener, clk clock.Clock, rep *status.Reporter) error {
 	br := bridge.New(codec.New(dbcGen.Messages().Database()), bus, bridge.Options{Clock: clk})
 	grpcServer := grpc.NewServer(grpc.MaxRecvMsgSize(maxRequestBytes))
 	canGrpc.RegisterCanBridgeServiceServer(grpcServer, server.NewServer(br))
@@ -115,7 +126,6 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 	health := newHealthSink(rep, rep.SetState)
 	health.apply(br.Stats(), clk.Mono()) // OK od startu, DEGRADED dopiero po silentAfter bez ramek
 
-	slog.Info("can-bridge started", "interface", ifName, "addr", lis.Addr().String())
 	// Gniazdo CAN i listener sa otwarte (polaczenia czekaja w backlogu do startu Serve).
 	sdnotify.Ready()
 
@@ -147,8 +157,30 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 		slog.Info("shutting down")
 		sdnotify.Stopping()
 		br.Shutdown() // konczy strumienie Subscribe, inaczej GracefulStop czekalby na nie
-		grpcServer.GracefulStop()
+		stopGRPC(grpcServer, shutdownGrace)
 		return nil
 	})
-	return g.Wait()
+	err := g.Wait()
+	// Liczniki trafiaja do reportera co healthInterval; ostatnia migawka, zeby raport
+	// STOPPING/FAILED zawieral takze ramki z ostatnich ms przed zatrzymaniem.
+	health.apply(br.Stats(), clk.Mono())
+	return err
+}
+
+// stopGRPC robi graceful stop, a po grace zamyka polaczenia twardo. Strumien klienta, ktory
+// przestal czytac, blokuje stream.Send na kontroli przeplywu HTTP/2 i nie widzi Shutdown,
+// wiec sam GracefulStop czekalby na niego bez konca (do timeoutu systemd i SIGKILL).
+func stopGRPC(srv *grpc.Server, grace time.Duration) {
+	stopped := make(chan struct{})
+	go func() {
+		srv.GracefulStop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(grace):
+		slog.Warn("graceful gRPC stop timed out, closing connections", "grace", grace)
+		srv.Stop()
+		<-stopped
+	}
 }
