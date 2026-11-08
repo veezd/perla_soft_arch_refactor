@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"go.einride.tech/can"
 	"go.einride.tech/can/pkg/socketcan"
@@ -154,16 +155,25 @@ func (b *Bus) Receive(ctx context.Context, handle func(Received), onIdle func())
 // (pelny bufor odbiorczy, np. gdy petla odbioru sie przyciela). Bezpieczne z wielu goroutine.
 func (b *Bus) KernelDropped() uint64 { return b.kernelDropped.Load() }
 
-// parseDropCount wyciaga licznik SO_RXQ_OVFL z danych pomocniczych recvmsg.
+// parseDropCount wyciaga licznik SO_RXQ_OVFL z danych pomocniczych recvmsg. Czyta naglowki
+// cmsg w miejscu, bez alokacji: po pierwszej zgubionej ramce kernel dolacza ten cmsg do kazdej
+// kolejnej wiadomosci, a wtedy petla odbioru juz nie nadaza.
 func parseDropCount(oob []byte) (uint32, bool) {
-	msgs, err := unix.ParseSocketControlMessage(oob)
-	if err != nil {
-		return 0, false
-	}
-	for _, m := range msgs {
-		if m.Header.Level == unix.SOL_SOCKET && m.Header.Type == unix.SO_RXQ_OVFL && len(m.Data) >= 4 {
-			return binary.NativeEndian.Uint32(m.Data[:4]), true
+	hdrLen := unix.CmsgLen(0)
+	for len(oob) >= unix.SizeofCmsghdr {
+		h := (*unix.Cmsghdr)(unsafe.Pointer(&oob[0]))
+		msgLen := int(h.Len)
+		if msgLen < hdrLen || msgLen > len(oob) {
+			return 0, false // uszkodzony albo uciety naglowek
 		}
+		if h.Level == unix.SOL_SOCKET && h.Type == unix.SO_RXQ_OVFL && msgLen >= hdrLen+4 {
+			return binary.NativeEndian.Uint32(oob[hdrLen : hdrLen+4]), true
+		}
+		next := unix.CmsgSpace(msgLen - hdrLen)
+		if next > len(oob) {
+			break
+		}
+		oob = oob[next:]
 	}
 	return 0, false
 }

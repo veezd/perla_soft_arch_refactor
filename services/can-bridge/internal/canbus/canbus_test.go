@@ -221,3 +221,17 @@ func TestParseDropCount(t *testing.T) {
 		})
 	}
 }
+
+// Po pierwszej zgubionej ramce kernel dolacza cmsg do kazdej kolejnej, wiec parsowanie jest
+// na goracej sciezce dokladnie wtedy, gdy petla odbioru nie nadaza: nie moze alokowac.
+func TestParseDropCountDoesNotAllocate(t *testing.T) {
+	oob := cmsg(unix.SOL_SOCKET, unix.SO_RXQ_OVFL, 7)
+	allocs := testing.AllocsPerRun(100, func() {
+		if n, ok := parseDropCount(oob); !ok || n != 7 {
+			t.Fatalf("parseDropCount() = %d, %t", n, ok)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("parseDropCount allocations = %v, want 0", allocs)
+	}
+}
