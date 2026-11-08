@@ -1,0 +1,25 @@
+// Can-bridge odbiera surowe ramki z wybranego interfejsu can/vcan używając SocketCAN'a.
+// Następnie formatuje je jako wiadomości Protobuf i hostując serwer gRPC udostępnia klientom z opcją subskrypcji konkretnych ramek.
+//
+// # Przykład użycia
+//
+//	can-bridge [flags]
+//
+// # Flags
+//
+//   - -i: CAN interface name(s) to open
+//   - -a: gRPC listen address
+//
+// # Environment
+//
+// ...
+//
+// # Signals and shutdown
+//
+// SIGINT and SIGTERM start a bounded graceful stop of the gRPC server.
+//
+// # Exit codes
+//
+//   - 0: clean stop
+//   - 1: ...
+package main
