@@ -3,7 +3,7 @@
 //
 // # Przykład użycia
 //
-//	can-bridge [flags]
+//	can-bridge -i=vcan0 -addr=localhost:50051 -health-addr=localhost:50053 -log-level=info
 //
 // # Flags
 //

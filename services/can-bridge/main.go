@@ -42,17 +42,21 @@ const (
 var shutdownGrace = 2 * time.Second
 
 func main() {
+
+	logging.LogInit()
+
+	// Wczytanie flag
 	ifName := flag.String("i", "vcan0", "Interface name (can*,vcan*)")
 	addr := flag.String("addr", "localhost:50051", "gRPC listen address")
 	healthAddr := flag.String("health-addr", status.DefaultAddr, "health-monitor gRPC address")
 	logLevel := flag.String("log-level", "info", "debug|info|warn|error")
 	flag.Parse()
 
+	// Sprawdzenie poprawności flag
 	if err := logging.Setup(*logLevel); err != nil {
-		slog.Error("invalid -log-level", "err", err)
+		slog.Error("INVALID FLAG: " + err.Error())
 		os.Exit(2)
 	}
-	// ADR 0008: kazda flaga jest sprawdzana przy starcie, zla konfiguracja = kod 2.
 	for _, check := range []struct {
 		flag string
 		err  error
@@ -62,10 +66,11 @@ func main() {
 		{"-health-addr", validateAddr(*healthAddr)},
 	} {
 		if check.err != nil {
-			slog.Error("invalid flag", "flag", check.flag, "err", check.err)
+			slog.Error("INVALID FLAG: ", "flag", check.flag, "err", check.err)
 			os.Exit(2)
 		}
 	}
+
 	if !isLoopback(*addr) {
 		// ADR 0002: brak autoryzacji jest akceptowany tylko dlatego, ze endpointy sa lokalne.
 		slog.Warn("gRPC listens on a non-loopback address; Transmit has no authentication (ADR 0002)", "addr", *addr)

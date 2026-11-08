@@ -15,6 +15,17 @@ import (
 	"github.com/Eko-Energia/Perla-main/services/internal/perlakit/clock"
 )
 
+// levelVar przechowuje bieżący poziom logowania używany przez domyślny logger.
+// Zmiana wartości przy Setup (wywołany np. przez startowe flagi) bez tworzenia nowego loggera.
+// Domyślna wartość slog.LevelInfo.
+var levelVar slog.LevelVar
+
+// LogInit tworzy domyślny logger o poziomie INFO na starcie aplikacji.
+// Ma to na celu zachowanie spójności formatu logów przed faktycznym Setupem i walidacją flag.
+func LogInit() {
+	slog.SetDefault(slog.New(New(&levelVar)))
+}
+
 // New zwraca handler dla journald, jesli stderr jest podpiety pod journal,
 // w przeciwnym razie zwykly TextHandler.
 func New(level slog.Leveler) slog.Handler {
@@ -24,9 +35,9 @@ func New(level slog.Leveler) slog.Handler {
 	return slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})
 }
 
-// systemd ustawia JOURNAL_STREAM="<dev>:<inode>" strumienia journala. Zmienna jest
-// dziedziczona przez procesy potomne (np. terminal z sesji systemd), wiec trzeba
-// porownac ja z faktycznym stderr, tak jak zaleca systemd.exec(5).
+// stderrIsJournal to funkcją sprawdzająca gdzie podpięty jest standardowy strumień błędów (stderr).
+// Gdy wyjściem jest journald (usługa działa jako systemd service) zwraca true.
+// Gdy wyjściem jest coś innego (np. nasz terminal) zwraca false.
 func stderrIsJournal() bool {
 	var dev, ino uint64
 	if _, err := fmt.Sscanf(os.Getenv("JOURNAL_STREAM"), "%d:%d", &dev, &ino); err != nil {
@@ -49,6 +60,8 @@ type journalHandler struct {
 	out   io.Writer
 }
 
+// newJournalHandler tworzy slog handler dla programu uruchomionego jako usługa systemd.
+// Od zwyczajnego textHandler różni się formatem, nie zapisuje czasu i godziny (journald to robi) oraz loguje linie logów jednym zapisem.
 func newJournalHandler(out io.Writer, level slog.Leveler) *journalHandler {
 	buf := &bytes.Buffer{}
 	inner := slog.NewTextHandler(buf, &slog.HandlerOptions{
@@ -106,9 +119,10 @@ func syslogPriority(l slog.Level) string {
 func Setup(levelFlag string) error {
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(levelFlag)); err != nil {
-		return fmt.Errorf("invalid log level %q: %w", levelFlag, err)
+		return fmt.Errorf("invalid log-level [%s]", levelFlag)
+
 	}
-	slog.SetDefault(slog.New(New(level)))
+	levelVar.Set(level)
 	return nil
 }
 
