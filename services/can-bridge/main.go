@@ -46,6 +46,24 @@ func main() {
 		slog.Error("invalid -log-level", "err", err)
 		os.Exit(2)
 	}
+	// ADR 0008: kazda flaga jest sprawdzana przy starcie, zla konfiguracja = kod 2.
+	for _, check := range []struct {
+		flag string
+		err  error
+	}{
+		{"-i", validateInterface(*ifName)},
+		{"-addr", validateAddr(*addr)},
+		{"-health-addr", validateAddr(*healthAddr)},
+	} {
+		if check.err != nil {
+			slog.Error("invalid flag", "flag", check.flag, "err", check.err)
+			os.Exit(2)
+		}
+	}
+	if !isLoopback(*addr) {
+		// ADR 0002: brak autoryzacji jest akceptowany tylko dlatego, ze endpointy sa lokalne.
+		slog.Warn("gRPC listens on a non-loopback address; Transmit has no authentication (ADR 0002)", "addr", *addr)
+	}
 
 	// Przy bledzie konczymy z kodem != 0, systemd (Restart=always) podniesie usluge ponownie.
 	if err := run(*ifName, *addr, *healthAddr); err != nil {
@@ -91,7 +109,7 @@ func serve(ctx context.Context, ifName, addr string, clk clock.Clock, rep *statu
 
 	frameCodec := codec.New(dbcGen.Messages().Database())
 	bridge := server.NewServer(frameCodec, bus)
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(grpc.MaxRecvMsgSize(maxRequestBytes))
 	canGrpc.RegisterCanBridgeServiceServer(grpcServer, bridge)
 
 	mon := newMonitor(clk, rep, rep.SetState)
