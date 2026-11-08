@@ -5,6 +5,11 @@ Method: the `improve-codebase-architecture` skill (Matt Pocock), with vocabulary
 (**module, interface, implementation, depth, deep, shallow, seam, adapter, leverage, locality**).
 The structure and invariants that these candidates refer to are in [architecture.md](architecture.md).
 
+> **Status (2026-11-08):** candidates 1, 2 and 3 are implemented on branch `code-review/can-bridge`
+> (`internal/bridge`, `health.go`, broker-owned subscription rules). Candidates 4 and 5 are not
+> implemented: 4 by design, 5 waits for H6. The "Before" diagrams describe the code at `67e1f87`;
+> the current layout is in [architecture.md](architecture.md).
+
 **This is a survey, not a plan. No interfaces are proposed yet.** Turning a candidate into a design
 is the next step: the grilling loop (§ How to act on this).
 

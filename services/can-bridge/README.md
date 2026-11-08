@@ -36,7 +36,11 @@ signals (`*_NODE`) is delivered with empty `signals` and the payload in `raw_dat
 | `-health-addr` | `localhost:50053` | `services.can-bridge.health_addr` | health-monitor gRPC address |
 | `-log-level` | `info` | `services.can-bridge.log_level` | `debug\|info\|warn\|error` |
 
-An invalid `-log-level` exits with code 2.
+Every flag is validated at startup and an invalid value exits with code 2 (ADR 0008): `-log-level`,
+`-i` (1–15 bytes, `can*` or `vcan*`), `-addr` and `-health-addr` (`host:port`, port 1–65535). Whether
+the interface exists is not checked here: a missing adapter is a runtime error (exit 1, retried).
+A non-loopback `-addr` only logs a warning, because `Transmit` has no authentication (ADR 0002).
+gRPC requests are limited to 64 KiB.
 
 ## Health and watchdog
 
@@ -59,6 +63,7 @@ State reported to health-monitor (`perlakit/status`, service `can-bridge`):
 | `frames_tx` | counter | frames written by `Transmit` |
 | `decode_errors` | counter | frames of a known ID that do not match the DBC (unknown IDs are normal and not counted) |
 | `dropped_slow_subscriber` | counter | frames dropped for slow gRPC clients (all clients together) |
+| `rx_kernel_dropped` | counter | frames dropped by the kernel before can-bridge read them (full socket receive queue, `SO_RXQ_OVFL`) |
 | `subscribers` | gauge | active `Subscribe` streams |
 | `last_frame_age_ms` | gauge | age of the last frame; before the first frame, age since start |
 
@@ -77,12 +82,15 @@ The interface itself is brought up by systemd-networkd (`scripts/can.sh install`
 | Interface missing or down at start | exits 1, systemd restarts it every 1 s (`StartLimitIntervalSec=0`) until it exists |
 | Interface goes down while running | receive returns an error, process exits 1, restarted as above |
 | Frame ID not in the DBC | dropped silently |
-| Frame with wrong length/format for its DBC message | dropped, warning in the journal |
+| Frame with wrong length/format for its DBC message | dropped and counted in `decode_errors`; at most one warning per frame ID per 10 s in the journal |
+| Receive loop too slow for the bus (kernel socket queue full) | frames lost before can-bridge sees them, counted in `rx_kernel_dropped` |
 | Slow gRPC client | frames for that client are dropped when its bounded queue is full (counted in `dropped_slow_subscriber`, warning in the journal); other clients are unaffected |
 | Receive loop stuck | watchdog pings stop, systemd restarts the unit after `WatchdogSec` |
 | health-monitor down | the reporter retries in the background; can-bridge is not affected |
 
 ## Tests
 
-`cd services && go test ./can-bridge/...`. `TestReceiveMonotonicTime` and `TestReceiveTicksOnSilentBus` need
-`vcan0` (`scripts/can.sh up vcan0`) and are skipped without it.
+`cd services && go test -race ./can-bridge/...` (needs `scripts/sync.sh` and `scripts/generate.sh` first).
+The whole frame path (decode, classification, publish, Transmit, health) is tested with the in-memory bus
+`internal/bridge/bridgetest`, so no `vcan0` is needed. Only the SocketCAN adapter tests in
+`internal/canbus` (`TestReceive*`) need `vcan0` (`scripts/can.sh up vcan0`) and are skipped without it.
