@@ -49,7 +49,7 @@ func (s *CanBridgeServer) Stats() Stats {
 }
 
 func NewServer(c *codec.Codec, tx Transmitter) *CanBridgeServer {
-	return &CanBridgeServer{codec: c, tx: tx, broker: newBroker(c.Len())}
+	return &CanBridgeServer{codec: c, tx: tx, broker: newBroker(c.IDs())}
 }
 
 // Publish zapamietuje ramke jako ostatnia znana dla jej zrodla i przekazuje ja klientom,
@@ -108,28 +108,20 @@ func (s *CanBridgeServer) handleRequests(stream canGrpc.CanBridgeService_Subscri
 		switch action := req.GetAction().(type) {
 		case *canGrpc.SubscribeRequest_Add:
 			sources := sourcesMask(action.Add.GetSources())
-			// puste ids = wszystkie wiadomosci z DBC
-			if len(action.Add.GetIds()) == 0 {
-				s.broker.subscribe(sub, s.codec.IDs(), sources)
-				slog.Debug("subscribed", "peer", sub.peer, "ids", "all", "sources", sources)
-				continue
-			}
-			var known, unknown []uint32
-			for _, id := range action.Add.GetIds() {
-				if s.codec.Known(id) {
-					known = append(known, id)
-				} else {
-					unknown = append(unknown, id)
-				}
-			}
-			if len(unknown) > 0 {
+			ids := action.Add.GetIds()
+			if unknown := s.broker.subscribe(sub, ids, sources); len(unknown) > 0 {
 				slog.Warn("ignoring subscription to frame ids not in DBC", "peer", sub.peer, "ids", hexIDs(unknown))
 			}
-			s.broker.subscribe(sub, known, sources)
-			slog.Debug("subscribed", "peer", sub.peer, "ids", hexIDs(known), "sources", sources)
+			if len(ids) == 0 {
+				slog.Debug("subscribed", "peer", sub.peer, "ids", "all", "sources", sources)
+			} else if slog.Default().Enabled(stream.Context(), slog.LevelDebug) {
+				slog.Debug("subscribed", "peer", sub.peer, "ids", hexIDs(ids), "sources", sources)
+			}
 		case *canGrpc.SubscribeRequest_Remove:
 			s.broker.unsubscribe(sub, action.Remove.GetIds())
-			slog.Debug("unsubscribed", "peer", sub.peer, "ids", hexIDs(action.Remove.GetIds()))
+			if slog.Default().Enabled(stream.Context(), slog.LevelDebug) {
+				slog.Debug("unsubscribed", "peer", sub.peer, "ids", hexIDs(action.Remove.GetIds()))
+			}
 		default:
 			slog.Warn("ignoring subscribe request without action", "peer", sub.peer)
 		}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -86,6 +87,8 @@ type broker struct {
 	transmitted map[uint32]cached
 	seq         uint64
 
+	all         []uint32            // wszystkie ID wiadomosci z DBC, rosnaco; tylko do odczytu
+	known       map[uint32]struct{} // zbior all; tylko do odczytu, wiec czytany bez mu
 	bufferSize  int
 	droppedGone uint64 // ramki zgubione dla juz rozlaczonych subskrybentow, pod mu
 
@@ -93,16 +96,36 @@ type broker struct {
 	closeOnce sync.Once
 }
 
-// maxSnapshot to maksymalna liczba ramek w snapshocie (liczba wiadomosci w DBC, jedna
-// ramka na ID), bufor klienta miesci pelny snapshot plus ruch live.
-func newBroker(maxSnapshot int) *broker {
+// ids to wszystkie ID wiadomosci z DBC: tylko je mozna subskrybowac, a pusta lista ID
+// w subscribe oznacza je wszystkie. Snapshot ma najwyzej jedna ramke na ID, wiec bufor
+// klienta miesci pelny snapshot plus ruch live.
+func newBroker(ids []uint32) *broker {
+	all := slices.Sorted(slices.Values(ids))
+	known := make(map[uint32]struct{}, len(all))
+	for _, id := range all {
+		known[id] = struct{}{}
+	}
 	return &broker{
 		subs:        make(map[*subscriber]struct{}),
 		received:    make(map[uint32]cached),
 		transmitted: make(map[uint32]cached),
-		bufferSize:  liveBuffer + maxSnapshot,
+		all:         all,
+		known:       known,
+		bufferSize:  liveBuffer + len(all),
 		done:        make(chan struct{}),
 	}
+}
+
+// splitKnown dzieli ids na znane z DBC i nieznane, zachowujac kolejnosc. Wolana bez mu.
+func (b *broker) splitKnown(ids []uint32) (known, unknown []uint32) {
+	for _, id := range ids {
+		if _, ok := b.known[id]; ok {
+			known = append(known, id)
+		} else {
+			unknown = append(unknown, id)
+		}
+	}
+	return known, unknown
 }
 
 func (b *broker) add(peer string) *subscriber {
@@ -146,8 +169,14 @@ func (b *broker) stats() brokerStats {
 
 // subscribe ustawia zrodla dla ID (nadpisuje poprzednie) i od razu kolejkuje jedna,
 // najswiezsza ramke z wybranych zrodel. Dziala tez dla ID juz subskrybowanych,
-// wiec ponowne Add dziala jak odswiezenie.
-func (b *broker) subscribe(sub *subscriber, ids []uint32, sources sourceMask) {
+// wiec ponowne Add dziala jak odswiezenie. Puste ids = wszystkie wiadomosci z DBC.
+// ID spoza DBC sa pomijane i zwracane w unknown (do ostrzezenia w logu).
+func (b *broker) subscribe(sub *subscriber, ids []uint32, sources sourceMask) (unknown []uint32) {
+	if len(ids) == 0 {
+		ids = b.all
+	} else {
+		ids, unknown = b.splitKnown(ids)
+	}
 	var logs []dropLog
 	b.mu.Lock()
 	for _, id := range ids {
@@ -160,6 +189,7 @@ func (b *broker) subscribe(sub *subscriber, ids []uint32, sources sourceMask) {
 	}
 	b.mu.Unlock()
 	logDrops(logs)
+	return unknown
 }
 
 func (b *broker) latest(id uint32, sources sourceMask) (cached, bool) {
@@ -177,7 +207,13 @@ func (b *broker) latest(id uint32, sources sourceMask) (cached, bool) {
 	return best, best.resp != nil
 }
 
+// unsubscribe usuwa ID ze wszystkich zrodel. ID spoza DBC sa odfiltrowane przed wzieciem
+// mu, zeby dluga lista od klienta nie zatrzymywala publikacji.
 func (b *broker) unsubscribe(sub *subscriber, ids []uint32) {
+	ids, _ = b.splitKnown(ids)
+	if len(ids) == 0 {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, id := range ids {
