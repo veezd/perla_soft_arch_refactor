@@ -22,7 +22,7 @@ Vocabulary: **module**, **interface**, **seam**, **adapter**, **depth** are used
 
 | Module | Files | Interface (what callers must know) |
 |---|---|---|
-| process wiring | [main.go](../main.go), [config.go](../config.go) | Flags `-i -addr -health-addr -log-level`. Invalid value → exit 2; fatal runtime error → exit 1. A non-loopback `-addr` only logs a warning. gRPC requests are capped at 64 KiB. |
+| process wiring | [main.go](../main.go), [config.go](../config.go) | Flags `-i -addr -health-addr -log-level`. Invalid value → exit 2 (`-i` is checked for syntax only; any adapter name is allowed). Fatal runtime error → exit 1. A non-loopback `-addr` only logs a warning. gRPC requests are capped at 64 KiB. `serve` opens the adapters, and `serveOn(ctx, Bus, Listener, clk, rep)` runs the service (tested with `bridgetest` + bufconn). |
 | health | [health.go](../health.go) | `evaluate(bridge.Stats, nowMono) verdict` (pure). `healthSink.apply(stats, now)` writes into `perlakit/status` (gauges set, counters += delta of the totals). |
 | **`bridge.Bridge`** (deep) | [internal/bridge/bridge.go](../internal/bridge/bridge.go), [broker.go](../internal/bridge/broker.go) | `New(codec, Bus, Options)`; `Run(ctx)` (nil on cancel, bus error otherwise); `Transmit(ctx, *Frame) (can.Frame, error)` (encode errors match `ErrInvalidFrame`); `Subscribe(peer) *Subscription` (`Add`, `Remove`, `Frames`, `Dropped`, `Close`); `Shutdown`/`Done`; `Stats()` (cumulative); `Alive()` (watchdog). |
 | `bridge.Bus` (seam) | [internal/bridge/bridge.go](../internal/bridge/bridge.go) | `Receive(ctx, func(canbus.Received), onIdle)`, `Transmit(ctx, can.Frame)` (must respect the ctx deadline; the frame comes back through `Receive` as `Local`), `KernelDropped()`. |
@@ -54,7 +54,8 @@ flowchart LR
 ## 3. Receive path (`Bridge.handle`)
 
 1. `canbus.Receive`: `recvmsg` → `CLOCK_MONOTONIC` and wall time → `parseFrame` (drops error and
-   invalid frames). When the kernel reported drops, `SO_RXQ_OVFL` → `KernelDropped`.
+   invalid frames). When the kernel reported drops, the `SO_RXQ_OVFL` cmsg is read in place with no
+   allocation → `KernelDropped`. From the first drop on, the kernel attaches it to every message.
 2. `FramesRx++`, `LastFrameMono = Clock.Mono()`, heartbeat.
 3. An RTR frame stops here.
 4. `codec.Decode`:
@@ -77,7 +78,7 @@ flowchart LR
   published as `TRANSMITTED`. On real SocketCAN this also catches other local writers such as `cansend`.
 - TX safety (allowlist, rate limit) is deferred to plan task 20 H6.
 
-## 5. Goroutines and lifecycle (`serve`, [main.go](../main.go))
+## 5. Goroutines and lifecycle (`serveOn`, [main.go](../main.go))
 
 | Goroutine | Ends when |
 |---|---|
@@ -85,12 +86,14 @@ flowchart LR
 | `grpcServer.Serve(lis)` | `GracefulStop` |
 | `sdnotify.Watchdog(ctx, br.Alive)` | ctx cancelled |
 | ticker: `health.apply(br.Stats(), clk.Mono())` every 500 ms | ctx cancelled |
-| shutdown: `<-ctx.Done()` → `STOPPING=1` → `br.Shutdown()` → `GracefulStop()` | after the stop |
+| shutdown: `<-ctx.Done()` → `STOPPING=1` → `br.Shutdown()` → `stopGRPC` (`GracefulStop`, then `Stop` after `shutdownGrace` = 2 s) | after the stop |
 | (in `run`) `status.Reporter.Run` | `repCancel` after `rep.Stop` |
 | per stream: `server.handleRequests` | the stream ends (`Add` after `Close` is a no-op) |
 
 - **Startup:** validate flags → open bus → listen → `bridge.New` → `health.apply` (OK from start)
   → `READY=1` → start the errgroup.
+- **Stop:** after `g.Wait()` there is one last `health.apply`, so the STOPPING/FAILED report has the
+  final counts. A client blocked on HTTP/2 flow control cannot hold the stop for more than `shutdownGrace`.
 - **Fatal error:** `FAILED`, then a 300 ms flush, then exit 1. systemd restarts it forever.
 - **Clean stop:** `rep.Stop` with a 2 s timeout.
 
@@ -131,8 +134,9 @@ flowchart LR
 | [internal/bridge/broker_test.go](../internal/bridge/broker_test.go) | snapshot, freshest across sources, source filter, empty = all, unknown IDs, remove, drop counting, no logging under the lock | none |
 | [server/server_test.go](../server/server_test.go) | stream fan-out and remove ordering, snapshot over gRPC, status codes, shutdown → `Unavailable`, stream close releases the subscription | `bufconn` |
 | [health_test.go](../health_test.go), [config_test.go](../config_test.go) | `evaluate` table, stable reason, deltas once; flag validation and loopback | none |
+| [serve_test.go](../serve_test.go) | `serveOn` wiring: bounded stop with a client that stopped reading; final health report includes the last frames | `bufconn` |
 | [internal/codec/codec_test.go](../internal/codec/codec_test.go) | encode vs cantool, round trip, rejections, signal-less `*_NODE`, ≤ 5 allocations per `Decode`, `BenchmarkDecode` | generated code |
-| [internal/canbus/canbus_test.go](../internal/canbus/canbus_test.go) | `parseFrame`, `parseDropCount`; the `vcan0` tests for receive times, idle ticks and cancel | `vcan0` for `TestReceive*` (skipped otherwise) |
+| [internal/canbus/canbus_test.go](../internal/canbus/canbus_test.go) | `parseFrame`, `parseDropCount` (0 allocations); the `vcan0` tests for receive times, idle ticks and cancel | `vcan0` for `TestReceive*` (skipped otherwise) |
 
 ```bash
 scripts/sync.sh && scripts/generate.sh   # can-db/ + generated code
@@ -140,7 +144,7 @@ cd services && go test -race ./can-bridge/...
 ```
 
 Known gaps:
-- `run`/`serve` wiring (`READY` ordering, `FAILED` on a fatal error) has no tests.
+- `run` (`FAILED` on a fatal error) and `READY` ordering have no tests; `serveOn` stop paths do.
 - Real kernel overflow (`SO_RXQ_OVFL` > 0) is covered only by the cmsg parser test.
 
 ## 8. Conventions and constraints

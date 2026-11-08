@@ -36,9 +36,14 @@ signals (`*_NODE`) is delivered with empty `signals` and the payload in `raw_dat
 | `-health-addr` | `localhost:50053` | `services.can-bridge.health_addr` | health-monitor gRPC address |
 | `-log-level` | `info` | `services.can-bridge.log_level` | `debug\|info\|warn\|error` |
 
-Every flag is validated at startup and an invalid value exits with code 2 (ADR 0008): `-log-level`,
-`-i` (1–15 bytes, `can*` or `vcan*`), `-addr` and `-health-addr` (`host:port`, port 1–65535). Whether
-the interface exists is not checked here: a missing adapter is a runtime error (exit 1, retried).
+Every flag is validated at startup and an invalid value exits with code 2 (ADR 0008):
+- `-log-level`;
+- `-i`: a valid Linux interface name, 1–15 bytes, no whitespace, `/` or `:`. Any name is accepted, not
+  only `can*` or `vcan*`, because a real adapter can be called anything, for example `slcan0`;
+- `-addr` and `-health-addr`: `host:port`, where the port is 1–65535 or a service name.
+
+Whether the interface exists is not checked at startup: a missing adapter is a runtime error
+(exit 1, retried).
 A non-loopback `-addr` only logs a warning, because `Transmit` has no authentication (ADR 0002).
 gRPC requests are limited to 64 KiB.
 
@@ -87,6 +92,7 @@ The interface itself is brought up by systemd-networkd (`scripts/can.sh install`
 | Slow gRPC client | frames for that client are dropped when its bounded queue is full (counted in `dropped_slow_subscriber`, warning in the journal); other clients are unaffected |
 | Receive loop stuck | watchdog pings stop, systemd restarts the unit after `WatchdogSec` |
 | health-monitor down | the reporter retries in the background; can-bridge is not affected |
+| A gRPC client stops reading during a stop or restart | open calls get 2 s to finish, then connections are closed (the stop never waits for systemd's timeout) |
 
 ## Tests
 
