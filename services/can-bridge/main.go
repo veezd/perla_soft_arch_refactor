@@ -71,9 +71,10 @@ func main() {
 		}
 	}
 
+	// Bardziej cybersecurity rzecz, z racji ze wszystko działa lokalnie na maszynie nie wymagana jest żadna weryfikacja.
+	// Jak IP spoza lokalnej sieci to jedyne co się dzieje to do logów wchodzi ostrzeżenie że ktoś się podłacza spoza rpi.
 	if !isLoopback(*addr) {
-		// ADR 0002: brak autoryzacji jest akceptowany tylko dlatego, ze endpointy sa lokalne.
-		slog.Warn("gRPC listens on a non-loopback address; Transmit has no authentication (ADR 0002)", "addr", *addr)
+		slog.Warn("gRPC listens on a non-loopback address", "addr", *addr)
 	}
 
 	// Przy bledzie konczymy z kodem != 0, systemd (Restart=always) podniesie usluge ponownie.

@@ -7,8 +7,10 @@
 //
 // # Flags
 //
-//   - -i: CAN interface name(s) to open
-//   - -a: gRPC listen address
+//   - -i: Interfejs CAN z którego can-bridge będzie zczytywał ramki.
+//   - -addr: Adres na którym can-bridge stawia server gRPC, na którym udostępnia wiadomości.
+//   - -health-addr: Adres na którym działa usługa do której can-bridge ma zgłaszać swój stan funkcjonowania.
+//   - -log-level: Najwyższy poziom powiadomień, które mają byc logowane przez usługe.
 //
 // # Environment
 //

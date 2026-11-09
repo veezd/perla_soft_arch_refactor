@@ -12,40 +12,39 @@ import (
 // 4 MiB) prace na jedno zadanie, takze liste ID przetwarzana pod mutexem brokera.
 const maxRequestBytes = 64 << 10
 
-// maxIfNameLen to IFNAMSIZ - 1 z linux/if.h.
+// maxIfNameLen to IFNAMSIZ, maksymalna długość nazwy interfejsu w bajtach na linuxie.
+// 16 bajt zarezerwowany jest na znak konca linii \0.
 const maxIfNameLen = 15
 
-// validateInterface sprawdza skladnie nazwy interfejsu jak kernel (dev_valid_name):
-// 1..15 bajtow, nie "." ani "..", bez bialych znakow, '/' i ':'. Prefiks nie jest wymagany:
-// w perla.yaml vcan* to wirtualny CAN, a kazda inna nazwa to prawdziwy adapter (np. slcan0).
-// Obecnosc i typ interfejsu nie sa sprawdzane: brak adaptera przy starcie to blad wykonania
-// (kod 1, systemd ponawia), a nie blad konfiguracji.
+// validateInterface sprawdza poprawność składni nazwy interfejsu zgodnie z tym jak robi to kernel linuxa.
+// Nie sprawdza obecności interfejsu, jedynie fizyczną możliwość wystąpenia takiej nazwy w systemie.
+// Do lektury poczytać -> funkcja dev_valid_name w jądrze linux.
 func validateInterface(name string) error {
 	if name == "" {
 		return errors.New("interface name is empty")
 	}
-	if len(name) > maxIfNameLen {
-		return fmt.Errorf("interface name %q is longer than %d bytes", name, maxIfNameLen)
+	if len(name) > maxIfNameLen { // Funkcja len w Go akurat sprawdza długość stringa w bajtach.
+		return fmt.Errorf("interface name [%s] is longer than %d bytes", name, maxIfNameLen)
 	}
 	if name == "." || name == ".." {
-		return fmt.Errorf("interface name %q is not valid", name)
+		return fmt.Errorf("interface name [%s] is not valid", name)
 	}
 	if strings.ContainsAny(name, " \t\n\v\f\r/:") {
-		return fmt.Errorf("interface name %q contains whitespace, '/' or ':'", name)
+		return fmt.Errorf("interface name [%s] contains whitespace, '/' or ':'", name)
 	}
 	return nil
 }
 
-// validateAddr sprawdza adres host:port jak vehicle-state (net.SplitHostPort; host moze byc
-// pusty), a port przez net.LookupPort: liczba 1..65535 albo nazwa uslugi z /etc/services.
+// validateAddr sprawdza czy podano poprawny adres w formacie "host:port" do połączenia przez TCP.
+// Nie sprawdza czy adres jest wolny i możliwy do połączenia.
 func validateAddr(addr string) error {
 	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return fmt.Errorf("address %q: %w", addr, err)
+		return fmt.Errorf("address [%s]: %w", addr, err)
 	}
 	p, err := net.LookupPort("tcp", port)
 	if err != nil || p < 1 {
-		return fmt.Errorf("address %q: port must be 1..65535 or a known service name", addr)
+		return fmt.Errorf("address [%s]: port must be 1..65535 or a known service name", addr)
 	}
 	return nil
 }
