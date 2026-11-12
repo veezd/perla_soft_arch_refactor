@@ -14,8 +14,14 @@
 #   @CAN_IFACE@  can.interface from perla.yaml
 #   @USER@       the user who ran the script (SUDO_USER when run with sudo)
 #   @REPO@       the repository root (for files shipped in the repo, e.g. @REPO@/can-db/errors.csv)
-#   @CFG_<KEY>@  services.<name>.<key> from perla.yaml, key upper-cased with - → _
+#   @CFG_<KEY>@  services.<name>.<key> from perla.yaml, or defaults.<key> when the service does
+#                not set it; key upper-cased with - → _
 #                (e.g. services.data-logger.fsync_interval → @CFG_FSYNC_INTERVAL@)
+#   @ADDR_<NAME>@     endpoints.<name> (e.g. endpoints.can-bridge → @ADDR_CAN_BRIDGE@)
+#   @PATH_<KEY>@      paths.<key> (e.g. paths.logs_dir → @PATH_LOGS_DIR@)
+#   @JOB_PERIOD@      jobs.<name> of the service being installed (its timer period)
+#   @PERIODIC_JOBS@   every entry of jobs as name=period,... (for health-monitor)
+# Install first checks the shared settings (validate_config) and stops on a problem.
 # ==============================================================================
 set -euo pipefail
 
@@ -71,26 +77,63 @@ timer_of() { echo "perla-$1.timer"; }
 # True when the service is driven by an installed timer
 has_timer() { [ -f "$UNIT_DIR/$(timer_of "$1")" ]; }
 
-# render <template> <name> <output>: fills in every placeholder, fails on unknown @CFG_*@
-render() {
-    local template="$1" name="$2" out="$3" key value placeholder repo
+# placeholder_key <key>: perla.yaml key → placeholder suffix (upper case, - → _)
+placeholder_key() { tr 'a-z-' 'A-Z_' <<<"$1"; }
+
+# fill <file> <placeholder> <value>: replaces every occurrence of the placeholder
+fill() {
+    local value
+    value="$(sed 's/[\\|&]/\\&/g' <<<"$3")" # escape for sed replacement
+    sed -i "s|$2|$value|g" "$1"
+}
+
+# fill_map <file> <prefix> <yq map expression>: fills @<prefix><KEY>@ for every key of the map;
+# a null value (key without a value) is skipped, so its placeholder stays and render fails
+fill_map() {
+    local file="$1" prefix="$2" key value
+    while IFS='=' read -r key value; do
+        [ -n "$key" ] || continue
+        fill "$file" "@$prefix$(placeholder_key "$key")@" "$value"
+    done < <(cfg "($3) | to_entries | .[] | select(.value != null) | .key + \"=\" + (.value | tostring)")
+}
+
+# fill_template_constants <template> <name> <output>: placeholders that do not come from perla.yaml sections
+fill_template_constants() {
+    local repo
     repo="$(sed 's/[\\|&]/\\&/g' <<<"$ROOT_DIR")" # escape for sed replacement
-    sed -e "s|@BIN@|$BIN_DIR/perla-$name|g" \
+    sed -e "s|@BIN@|$BIN_DIR/perla-$2|g" \
         -e "s|@CAN_IFACE@|$CAN_IFACE|g" \
         -e "s|@USER@|$SERVICE_USER|g" \
         -e "s|@REPO@|$repo|g" \
-        "$template" >"$out"
+        "$1" >"$3"
+}
 
-    while IFS='=' read -r key value; do
-        [ -n "$key" ] || continue
-        placeholder="@CFG_$(tr 'a-z-' 'A-Z_' <<<"$key")@"
-        value="$(sed 's/[\\|&]/\\&/g' <<<"$value")" # escape for sed replacement
-        sed -i "s|$placeholder|$value|g" "$out"
-    done < <(cfg ".services[\"$name\"] // {} | to_entries | .[] | .key + \"=\" + (.value | tostring)")
+# render <template> <name> <output>: fills in every placeholder, fails on any one left over
+render() {
+    local template="$1" name="$2" out="$3" period
+    fill_template_constants "$template" "$name" "$out"
+    fill_map "$out" CFG_ "(.defaults // {}) * (.services[\"$name\"] // {})"
+    fill_map "$out" ADDR_ '.endpoints // {}'
+    fill_map "$out" PATH_ '.paths // {}'
+    period="$(cfg ".jobs[\"$name\"]")"
+    [ -z "$period" ] || fill "$out" @JOB_PERIOD@ "$period"
+    fill "$out" @PERIODIC_JOBS@ "$(cfg '(.jobs // {}) | to_entries | map(.key + "=" + (.value | tostring)) | join(",")')"
 
     local missing
-    missing="$(grep -o '@CFG_[A-Z0-9_]*@' "$out" | sort -u | tr '\n' ' ' || true)"
-    [ -z "$missing" ] || die "$(basename "$template"): no value in perla.yaml (services.$name) for: $missing"
+    missing="$(grep -o '@[A-Z][A-Z0-9_]*@' "$out" | sort -u | tr '\n' ' ' || true)"
+    [ -z "$missing" ] || die "$(basename "$template"): no value in perla.yaml for: $missing(@CFG_* = services.$name.<key> or defaults.<key>, @ADDR_* = endpoints, @PATH_* = paths, @JOB_PERIOD@ = jobs.$name)"
+}
+
+# warn_unused_keys <name> <template...>: services.<name> keys that none of its templates use
+# (typically an old key left in perla.local.yaml after it moved to a shared section)
+warn_unused_keys() {
+    local name="$1" key
+    shift
+    while IFS= read -r key; do
+        [ -n "$key" ] || continue
+        grep -qs "@CFG_$(placeholder_key "$key")@" "$@" \
+            || warn "services.$name.$key is not used by its unit (moved to endpoints/paths/jobs/defaults?)"
+    done < <(cfg "(.services[\"$name\"] // {}) | keys | .[]")
 }
 
 # Installs and enables perla.target (once per run, whatever the number of services)
@@ -117,6 +160,7 @@ install_service() {
     rendered_timer="$(mktemp)"
     render "$template" "$name" "$rendered"
     [ -f "$timer_template" ] && render "$timer_template" "$name" "$rendered_timer"
+    warn_unused_keys "$name" "$template" "$timer_template"
 
     as_root install -m 0755 "$binary" "$target_bin"
     as_root install -m 0644 "$rendered" "$UNIT_DIR/$unit"
@@ -134,6 +178,11 @@ install_service() {
 case "$COMMAND" in
     install)
         load_config
+        if ! problems="$(validate_config)"; then
+            error "Inconsistent shared settings in perla.yaml / perla.local.yaml:"
+            while IFS= read -r line; do error "  $line"; done <<<"$problems"
+            exit 1
+        fi
         SERVICE_USER="${SUDO_USER:-$(id -un)}"
         step "Installing services"
         install_target

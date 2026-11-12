@@ -1,5 +1,6 @@
 # Template, installed by scripts/services.sh as /etc/systemd/system/perla-data-archiver.service.
-# @BIN@, @USER@ and @CFG_*@ (services.data-archiver.* in perla.yaml) are filled in on install.
+# @BIN@, @USER@, @PATH_*@ (paths), @ADDR_*@ (endpoints) and @CFG_*@ (services.data-archiver.*,
+# else defaults.* in perla.yaml) are filled in on install.
 # Started by perla-data-archiver.timer; run it by hand with:
 #   sudo systemctl start perla-data-archiver.service
 
@@ -11,7 +12,7 @@ Type=oneshot
 User=@USER@
 # Creates /var/lib/perla owned by @USER@ (shared with perla-data-logger)
 StateDirectory=perla
-ExecStart=@BIN@ -logs-dir @CFG_LOGS_DIR@ -archive-dir @CFG_ARCHIVE_DIR@ -min-free-pct @CFG_MIN_FREE_PCT@ -max-archive-gb @CFG_MAX_ARCHIVE_GB@ -health-addr @CFG_HEALTH_ADDR@
+ExecStart=@BIN@ -logs-dir @PATH_LOGS_DIR@ -archive-dir @PATH_ARCHIVE_DIR@ -min-free-pct @CFG_MIN_FREE_PCT@ -max-archive-gb @CFG_MAX_ARCHIVE_GB@ -health-addr @ADDR_HEALTH_MONITOR@ -log-level @CFG_LOG_LEVEL@
 # Background work, must not slow down logging
 Nice=10
 IOSchedulingClass=idle

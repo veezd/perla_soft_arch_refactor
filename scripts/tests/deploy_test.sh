@@ -83,9 +83,10 @@ echo "== unit templates =="
 for unit in "$REPO"/services/*/*.service; do
     name="$(basename "$unit" .service)"
     if [ "$name" != "health-monitor" ]; then # the server itself has no reporter
-        check "$name: -health-addr from perla.yaml" grep -q -- '-health-addr @CFG_HEALTH_ADDR@' "$unit"
-        check "$name: perla.yaml services.$name.health_addr" test "$(yq ".services[\"$name\"].health_addr" "$REPO/perla.yaml")" = "localhost:50053"
+        check "$name: -health-addr from endpoints.health-monitor" grep -q -- '-health-addr @ADDR_HEALTH_MONITOR@' "$unit"
+        check_fails "$name: no own health_addr key" test "$(yq ".services[\"$name\"] | has(\"health_addr\")" "$REPO/perla.yaml")" = "true"
     fi
+    check "$name: -log-level from perla.yaml" grep -q -- '-log-level @CFG_LOG_LEVEL@' "$unit"
     [ "$name" = "data-archiver" ] && continue # oneshot job driven by a timer
     check "$name: Type=notify" grep -q '^Type=notify' "$unit"
     check "$name: WatchdogSec=5" grep -q '^WatchdogSec=5$' "$unit"
@@ -100,19 +101,26 @@ CB="$REPO/services/can-bridge/can-bridge.service"
 check "can-bridge: ordered after the CAN device" grep -q '^After=.*sys-subsystem-net-devices-@CAN_IFACE@.device' "$CB"
 check "can-bridge: Nice=-10" grep -q '^Nice=-10' "$CB"
 check "can-bridge: CPUWeight=1000" grep -q '^CPUWeight=1000' "$CB"
-check "can-bridge: flags come from perla.yaml" grep -q '^ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -health-addr @CFG_HEALTH_ADDR@ -log-level @CFG_LOG_LEVEL@' "$CB"
-check "perla.yaml: services.can-bridge.addr" test "$(yq '.services["can-bridge"].addr' "$REPO/perla.yaml")" = "localhost:50051"
-check "perla.yaml: services.can-bridge.log_level" test "$(yq '.services["can-bridge"].log_level' "$REPO/perla.yaml")" = "info"
+check "can-bridge: flags come from perla.yaml" grep -q '^ExecStart=@BIN@ -i @CAN_IFACE@ -addr @ADDR_CAN_BRIDGE@ -health-addr @ADDR_HEALTH_MONITOR@ -log-level @CFG_LOG_LEVEL@' "$CB"
+check "perla.yaml: endpoints.can-bridge" test "$(yq '.endpoints["can-bridge"]' "$REPO/perla.yaml")" = "localhost:50051"
+check "perla.yaml: endpoints.vehicle-state" test "$(yq '.endpoints["vehicle-state"]' "$REPO/perla.yaml")" = "localhost:50052"
+check "perla.yaml: defaults.log_level" test "$(yq '.defaults.log_level' "$REPO/perla.yaml")" = "info"
+check "perla.yaml: paths.logs_dir" test "$(yq '.paths.logs_dir' "$REPO/perla.yaml")" = "/var/lib/perla/logs"
+check "data-logger and data-archiver share paths.logs_dir" sh -c "grep -q -- '-dir @PATH_LOGS_DIR@' '$REPO/services/data-logger/data-logger.service' && grep -q -- '-logs-dir @PATH_LOGS_DIR@' '$REPO/services/data-archiver/data-archiver.service'"
+for name in data-logger telemetry-uplink vehicle-state; do
+    check "$name: can-bridge address from endpoints.can-bridge" grep -q -- '@ADDR_CAN_BRIDGE@' "$REPO/services/$name/$name.service"
+done
 
 HM="$REPO/services/health-monitor/health-monitor.service"
 check "health-monitor: Type=notify" grep -q '^Type=notify' "$HM"
 check "health-monitor: WatchdogSec=5" grep -q '^WatchdogSec=5' "$HM"
 check "health-monitor: RestartSec=1" grep -q '^RestartSec=1' "$HM"
 check "health-monitor: PartOf=perla.target" grep -q '^PartOf=perla.target' "$HM"
-check "health-monitor: flags come from perla.yaml" grep -q '^ExecStart=@BIN@ -addr @CFG_ADDR@ -critical=@CFG_CRITICAL@ -normal=@CFG_NORMAL@ -periodic=@CFG_PERIODIC@ -heartbeat-timeout @CFG_HEARTBEAT_TIMEOUT@ -can-iface @CAN_IFACE@ -data-dir @CFG_DATA_DIR@ ' "$HM"
-check "perla.yaml: services.health-monitor.addr" test "$(yq '.services["health-monitor"].addr' "$REPO/perla.yaml")" = "localhost:50053"
+check "health-monitor: flags come from perla.yaml" grep -q '^ExecStart=@BIN@ -addr @ADDR_HEALTH_MONITOR@ -critical=@CFG_CRITICAL@ -normal=@CFG_NORMAL@ -periodic=@PERIODIC_JOBS@ -heartbeat-timeout @CFG_HEARTBEAT_TIMEOUT@ -can-iface @CAN_IFACE@ -data-dir @PATH_DATA_DIR@ ' "$HM"
+check "perla.yaml: endpoints.health-monitor" test "$(yq '.endpoints["health-monitor"]' "$REPO/perla.yaml")" = "localhost:50053"
 check "perla.yaml: services.health-monitor.critical" test "$(yq '.services["health-monitor"].critical' "$REPO/perla.yaml")" = "can-bridge,vehicle-state"
-check "perla.yaml: services.health-monitor.periodic" test "$(yq '.services["health-monitor"].periodic' "$REPO/perla.yaml")" = "data-archiver=4h"
+check "perla.yaml: jobs.data-archiver" test "$(yq '.jobs["data-archiver"]' "$REPO/perla.yaml")" = "4h"
+check "data-archiver.timer: period from jobs" grep -q '^OnUnitActiveSec=@JOB_PERIOD@$' "$REPO/services/data-archiver/data-archiver.timer"
 
 TARGET="$REPO/deploy/systemd/perla.target"
 check "perla.target exists" test -f "$TARGET"
@@ -170,6 +178,82 @@ check "uninstall one: target stays" test -f "$TMP/units/perla.target"
 "$SB/scripts/services.sh" uninstall >/dev/null 2>&1
 check_fails "uninstall all: target removed" test -e "$TMP/units/perla.target"
 check "uninstall all: target disabled" grep -q 'disable.*perla.target' "$FAKE_LOG"
+
+# ==============================================================================
+# 2b. Shared settings (endpoints, paths, jobs, defaults) and their validation
+# ==============================================================================
+echo "== shared settings =="
+SH="$TMP/shared"
+make_sandbox "$SH" || { echo "cannot copy the repo"; exit 1; }
+mkdir -p "$SH/build" "$TMP/sh-units" "$TMP/sh-bin"
+for svc in health-monitor can-bridge data-logger telemetry-uplink data-archiver vehicle-state; do
+    printf '#!/bin/sh\n' >"$SH/build/$svc"
+    chmod +x "$SH/build/$svc"
+done
+# install_shared <perla.local.yaml content>: installs every service into fresh temp dirs
+install_shared() {
+    rm -rf "$TMP/sh-units" "$TMP/sh-bin"
+    mkdir -p "$TMP/sh-units" "$TMP/sh-bin"
+    printf '%s' "$1" >"$SH/perla.local.yaml"
+    PERLA_UNIT_DIR="$TMP/sh-units" PERLA_BIN_DIR="$TMP/sh-bin" "$SH/scripts/services.sh" install >"$TMP/shared.out" 2>&1
+}
+SU="$TMP/sh-units"
+
+# defaults: rendered units equal the old per-service values
+install_shared ''
+check "shared: install with team config exits 0" test -f "$SU/perla-can-bridge.service"
+check "shared: data-logger logs into paths.logs_dir" grep -q -- '-dir /var/lib/perla/logs \\$' "$SU/perla-data-logger.service"
+check "shared: data-archiver reads paths.logs_dir" grep -q -- '-logs-dir /var/lib/perla/logs -archive-dir /var/lib/perla/archive ' "$SU/perla-data-archiver.service"
+check "shared: vehicle-state state dir from paths" grep -q -- '-state-dir /var/lib/perla/state \\$' "$SU/perla-vehicle-state.service"
+check "shared: timer period from jobs" grep -q '^OnUnitActiveSec=4h$' "$SU/perla-data-archiver.timer"
+check "shared: telemetry-uplink log level from defaults" grep -q -- '-log-level info$' "$SU/perla-telemetry-uplink.service"
+check_fails "shared: no warnings for the team config" grep -q 'is not used by its unit' "$TMP/shared.out"
+
+# one override moves the server and every client
+install_shared $'endpoints:\n  can-bridge: localhost:50061\n  health-monitor: 127.0.0.1:50063\n'
+check "shared: can-bridge listens on the overridden port" grep -q -- '-addr localhost:50061 -health-addr 127.0.0.1:50063 ' "$SU/perla-can-bridge.service"
+for name in data-logger telemetry-uplink; do
+    check "shared: $name follows endpoints.can-bridge" grep -q -- '-addr localhost:50061 \\$' "$SU/perla-$name.service"
+done
+check "shared: vehicle-state follows endpoints.can-bridge" grep -q -- '-bridge-addr localhost:50061 \\$' "$SU/perla-vehicle-state.service"
+check "shared: health-monitor listens on endpoints.health-monitor" grep -q -- '-addr 127.0.0.1:50063 ' "$SU/perla-health-monitor.service"
+test "$(grep -l -- '-health-addr 127.0.0.1:50063' "$SU"/*.service | wc -l)" = 5 && pass "shared: all 5 reporters follow endpoints.health-monitor" || fail "shared: all 5 reporters follow endpoints.health-monitor"
+
+# defaults.log_level for all, services.<name>.log_level for one
+install_shared $'defaults:\n  log_level: warn\nservices:\n  vehicle-state:\n    log_level: debug\n'
+check "shared: defaults.log_level reaches can-bridge" grep -q -- '-log-level warn$' "$SU/perla-can-bridge.service"
+check "shared: defaults.log_level reaches data-logger" grep -q -- '-log-level warn$' "$SU/perla-data-logger.service"
+check "shared: services.vehicle-state.log_level wins over defaults" grep -q -- '-log-level debug \\$' "$SU/perla-vehicle-state.service"
+
+# a job period moves both the timer and health-monitor
+install_shared $'jobs:\n  data-archiver: 30m\n'
+check "shared: timer follows jobs.data-archiver" grep -q '^OnUnitActiveSec=30m$' "$SU/perla-data-archiver.timer"
+check "shared: health-monitor follows jobs.data-archiver" grep -q -- '-periodic=data-archiver=30m ' "$SU/perla-health-monitor.service"
+
+# an old per-service key left in perla.local.yaml is reported, install still works
+install_shared $'services:\n  data-logger:\n    bridge_addr: localhost:1\n'
+check "shared: obsolete key warned" grep -q 'services.data-logger.bridge_addr is not used by its unit' "$TMP/shared.out"
+check_fails "shared: obsolete key not rendered" grep -q 'localhost:1 ' "$SU/perla-data-logger.service"
+
+# validation refuses inconsistent shared settings and installs nothing
+install_shared $'endpoints:\n  vehicle-state: localhost:50051\n'
+rc=$?
+[ "$rc" -ne 0 ] && pass "shared: duplicate port refused" || fail "shared: duplicate port refused"
+check "shared: duplicate port named" grep -q 'port 50051 is already used by endpoints.can-bridge' "$TMP/shared.out"
+check_fails "shared: duplicate port installs nothing" test -e "$SU/perla-can-bridge.service"
+install_shared $'endpoints:\n  can-bridge: localhost\n'
+check "shared: address without port refused" grep -q "endpoints.can-bridge: 'localhost' is not host:port" "$TMP/shared.out"
+install_shared $'services:\n  health-monitor:\n    critical: can-bridge,can-brigde\n'
+check "shared: unknown critical service refused" grep -q "services.health-monitor.critical: unknown service 'can-brigde'" "$TMP/shared.out"
+install_shared $'jobs:\n  data-logger: 1h\n'
+check "shared: job without a timer refused" grep -q 'jobs.data-logger: no timer template' "$TMP/shared.out"
+install_shared $'services:\n  data-loger:\n    fsync_interval: 1s\n'
+check "shared: unknown service section refused" grep -q 'services.data-loger: no service template' "$TMP/shared.out"
+install_shared $'paths:\n  logs_dir: ""\n'
+check "shared: empty path refused" grep -q "paths.logs_dir: '' is not an absolute path" "$TMP/shared.out"
+install_shared $'services:\n  data-logger:\n    fsync_interval:\n'
+check "shared: key without a value refused" grep -q 'no value in perla.yaml for: @CFG_FSYNC_INTERVAL@' "$TMP/shared.out"
+rm -f "$SH/perla.local.yaml"
 
 # ==============================================================================
 # 3. update.sh --ref

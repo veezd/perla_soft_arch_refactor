@@ -14,46 +14,66 @@ can:
   # Used only for real adapters (scripts/can.sh up)
   bitrate: 500000
 
-# Settings of systemd services, filled into services/<name>/<name>.{service,timer}
+# ------------------------------------------------------------------------------
+# Shared settings: one place for every value that more than one service uses.
+# scripts/services.sh install fills them into every unit that needs them
+# (re-run install after changing them). Override them in perla.local.yaml like any key.
+# ------------------------------------------------------------------------------
+
+# gRPC listen address of each server. The server's own unit gets it as -addr and every client
+# as its -bridge-addr/-health-addr..., so a port changed here moves the server and its clients.
+# Placeholder @ADDR_<NAME>@ (e.g. @ADDR_CAN_BRIDGE@). Ports must be unique.
+endpoints:
+  can-bridge: localhost:50051
+  vehicle-state: localhost:50052
+  health-monitor: localhost:50053
+
+# Data directories shared between services. Placeholder @PATH_<KEY>@ (e.g. @PATH_LOGS_DIR@).
+# The units create /var/lib/perla with StateDirectory=, so keep the paths under it.
+paths:
+  # Data partition whose free space health-monitor watches (statfs)
+  data_dir: /var/lib/perla
+  # CSV logs: data-logger writes <logs_dir>/raw and <logs_dir>/signals, data-archiver reads them
+  logs_dir: /var/lib/perla/logs
+  # Parquet files written by data-archiver to <archive_dir>/raw and <archive_dir>/signals
+  archive_dir: /var/lib/perla/archive
+  # Persistent state of vehicle-state (odometer.json)
+  state_dir: /var/lib/perla/state
+
+# Periodic jobs (systemd timers) as name: period. The job's timer runs it this often
+# (@JOB_PERIOD@) and health-monitor marks it DEGRADED after 3 periods without a successful
+# report (@PERIODIC_JOBS@). Must be both a Go duration and a systemd time span (e.g. 4h, 30m).
+jobs:
+  data-archiver: 4h
+
+# Fallback for every services.<name> key: used when a service section does not set the key,
+# e.g. services.vehicle-state.log_level: debug changes only that service.
+defaults:
+  # debug|info|warn|error
+  log_level: info
+
+# ------------------------------------------------------------------------------
+# Settings of single services, filled into services/<name>/<name>.{service,timer}
 # as @CFG_<KEY>@ by scripts/services.sh install (re-run install after changing them).
+# ------------------------------------------------------------------------------
 services:
   health-monitor:
-    # gRPC listen address; every service reports its health here
-    addr: localhost:50053
     # Services whose OFFLINE/FAILED makes the whole system FAILED (comma separated)
     critical: can-bridge,vehicle-state
     # Services whose OFFLINE/FAILED only makes the system DEGRADED (comma separated)
     normal: data-logger,telemetry-uplink
-    # Periodic jobs as name=period; no successful report for 3 periods = DEGRADED (keep in step with data-archiver window)
-    periodic: data-archiver=4h
     # A service that stays silent this long is OFFLINE (Go duration)
     heartbeat_timeout: 3s
-    # Data partition whose free space is watched (statfs)
-    data_dir: /var/lib/perla
     # CPU temperature above this (degrees C) = DEGRADED
     cpu_temp_warn_c: 80
     # Data partition free space below this (percent) = DEGRADED
     disk_free_warn_pct: 10
     # A wall clock before this year is treated as implausible (RTC lost)
     min_plausible_year: 2026
-    # debug|info|warn|error
-    log_level: info
-  can-bridge:
-    # gRPC listen address (interface comes from can.interface)
-    addr: localhost:50051
-    # debug|info|warn|error
-    log_level: info
-    # health-monitor gRPC address (every service reports its status there)
-    health_addr: localhost:50053
+  # All its settings are shared: endpoints.can-bridge (listen), endpoints.health-monitor,
+  # can.interface, defaults.log_level
+  can-bridge: {}
   vehicle-state:
-    # gRPC listen address (VehicleStateService.Subscribe)
-    addr: localhost:50052
-    # can-bridge gRPC address
-    bridge_addr: localhost:50051
-    # health-monitor gRPC address (status reports and the SystemHealth stream)
-    health_addr: localhost:50053
-    # Persistent state (odometer.json); created by StateDirectory= in the unit
-    state_dir: /var/lib/perla/state
     # Frame name suffixes of fault frames; their IDs are subscribed besides the cores' frames
     # (comma separated, may be empty)
     faults_suffixes: _NODE,_EMCY
@@ -70,8 +90,6 @@ services:
     # Optional node silence: frame=period list (e.g. MPPT_NODE=1s); no frame for 3 periods = a
     # NODE_SILENT fault until the next frame. Empty = off
     faults_node_silence: ""
-    # debug|info|warn|error
-    log_level: info
     # Speed core: DBC frame and signal with the left / right motor RPM
     speed_left_frame: EngineLeft_STATIC_TPDO1
     speed_left_signal: LeftMotorRPM
@@ -139,8 +157,6 @@ services:
     # How often the odometer state is published (Go duration; also right after each write)
     odometer_publish_interval: 500ms
   telemetry-uplink:
-    # can-bridge gRPC address
-    bridge_addr: localhost:50051
     # Local mosquitto broker that forwards telemetry to pitstop
     mqtt_host: localhost
     mqtt_port: 1883
@@ -150,34 +166,18 @@ services:
     send_interval: 500ms
     # Max batches kept while the broker is unreachable, oldest dropped first
     buffer_batches: 60
-    # health-monitor gRPC address
-    health_addr: localhost:50053
   data-logger:
-    # can-bridge gRPC address
-    bridge_addr: localhost:50051
-    # CSV logs go to <data_dir>/raw and <data_dir>/signals
-    data_dir: /var/lib/perla/logs
     # How often rows are flushed and fsynced = max data lost on power loss (Go duration)
     fsync_interval: 5s
     # New CSV file at every multiple of this interval, UTC aligned (Go duration, >= 1m)
     rotate_interval: 1h
     # ...or earlier, when the current file reaches this size
     rotate_size_mb: 512
-    # health-monitor gRPC address
-    health_addr: localhost:50053
   data-archiver:
-    # Must match data-logger data_dir
-    logs_dir: /var/lib/perla/logs
-    # Parquet files go to <archive_dir>/raw and <archive_dir>/signals
-    archive_dir: /var/lib/perla/archive
-    # How often CSV files are merged into Parquet (systemd time span)
-    window: 4h
     # After each run, delete the oldest Parquet files while free space on the archive partition is below this (percent)
     min_free_pct: 15
     # ...or while the archive is larger than this many GiB; 0 = no cap
     max_archive_gb: 0
-    # health-monitor gRPC address
-    health_addr: localhost:50053
 
 # Bridge from the local mosquitto to the pitstop broker, installed by scripts/mosquitto.sh
 # (deploy/mosquitto/perla-bridge.conf). Not a service: no @CFG_*@ placeholders.

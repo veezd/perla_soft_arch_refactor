@@ -1,5 +1,6 @@
 # Template, installed by scripts/services.sh as /etc/systemd/system/perla-data-logger.service.
-# @BIN@, @USER@ and @CFG_*@ (services.data-logger.* in perla.yaml) are filled in on install.
+# @BIN@, @USER@, @ADDR_*@ (endpoints), @PATH_*@ (paths) and @CFG_*@ (services.data-logger.*, else
+# defaults.* in perla.yaml) are filled in on install.
 
 [Unit]
 Description=Perla data logger (can-bridge -> CSV)
@@ -18,12 +19,13 @@ User=@USER@
 # Creates /var/lib/perla owned by @USER@ (shared with perla-data-archiver)
 StateDirectory=perla
 ExecStart=@BIN@ \
-    -addr @CFG_BRIDGE_ADDR@ \
-    -health-addr @CFG_HEALTH_ADDR@ \
-    -dir @CFG_DATA_DIR@ \
+    -addr @ADDR_CAN_BRIDGE@ \
+    -health-addr @ADDR_HEALTH_MONITOR@ \
+    -dir @PATH_LOGS_DIR@ \
     -fsync-interval @CFG_FSYNC_INTERVAL@ \
     -rotate-interval @CFG_ROTATE_INTERVAL@ \
-    -rotate-size-mb @CFG_ROTATE_SIZE_MB@
+    -rotate-size-mb @CFG_ROTATE_SIZE_MB@ \
+    -log-level @CFG_LOG_LEVEL@
 Restart=always
 RestartSec=2
 # Time to flush and close the open CSV files on stop

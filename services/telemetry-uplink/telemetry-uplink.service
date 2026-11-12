@@ -1,5 +1,6 @@
 # Template, installed by scripts/services.sh as /etc/systemd/system/perla-telemetry-uplink.service.
-# @BIN@, @USER@ and @CFG_*@ (services.telemetry-uplink.* in perla.yaml) are filled in on install.
+# @BIN@, @USER@, @ADDR_*@ (endpoints) and @CFG_*@ (services.telemetry-uplink.*, else defaults.* in
+# perla.yaml) are filled in on install.
 #
 # Subscribes to every frame published by can-bridge over gRPC and every send_interval
 # publishes one batch to the local mosquitto broker (mqtt_host:mqtt_port), on topic
@@ -29,13 +30,14 @@ Type=notify
 WatchdogSec=5
 User=@USER@
 ExecStart=@BIN@ \
-    -addr @CFG_BRIDGE_ADDR@ \
-    -health-addr @CFG_HEALTH_ADDR@ \
+    -addr @ADDR_CAN_BRIDGE@ \
+    -health-addr @ADDR_HEALTH_MONITOR@ \
     -mqtt-host @CFG_MQTT_HOST@ \
     -mqtt-port @CFG_MQTT_PORT@ \
     -topic @CFG_TOPIC@ \
     -send-interval @CFG_SEND_INTERVAL@ \
-    -buffer-batches @CFG_BUFFER_BATCHES@
+    -buffer-batches @CFG_BUFFER_BATCHES@ \
+    -log-level @CFG_LOG_LEVEL@
 Restart=always
 RestartSec=2
 

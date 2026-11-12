@@ -1,5 +1,6 @@
 # Template, installed by scripts/services.sh as /etc/systemd/system/perla-can-bridge.service.
-# @BIN@, @CAN_IFACE@, @USER@ and @CFG_*@ (services.can-bridge.* in perla.yaml) are filled in on install.
+# @BIN@, @CAN_IFACE@, @USER@, @ADDR_*@ (endpoints) and @CFG_*@ (services.can-bridge.*, else defaults.*
+# in perla.yaml) are filled in on install.
 # The CAN interface itself is set up by systemd-networkd (scripts/can.sh install).
 #
 # No capabilities needed: AF_CAN raw sockets work unprivileged on Raspberry Pi OS.
@@ -19,7 +20,7 @@ Type=notify
 # receive loop makes progress (also on a silent bus). A stuck loop gets the process restarted.
 WatchdogSec=5
 User=@USER@
-ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -health-addr @CFG_HEALTH_ADDR@ -log-level @CFG_LOG_LEVEL@
+ExecStart=@BIN@ -i @CAN_IFACE@ -addr @ADDR_CAN_BRIDGE@ -health-addr @ADDR_HEALTH_MONITOR@ -log-level @CFG_LOG_LEVEL@
 Restart=always
 RestartSec=1
 # Critical path of the whole system: wins CPU over the other services

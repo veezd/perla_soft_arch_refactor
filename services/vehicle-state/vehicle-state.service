@@ -1,5 +1,6 @@
 # Template, installed by scripts/services.sh as /etc/systemd/system/perla-vehicle-state.service.
-# @BIN@, @USER@ and @CFG_*@ (services.vehicle-state.* in perla.yaml) are filled in on install.
+# @BIN@, @USER@, @REPO@, @ADDR_*@ (endpoints), @PATH_*@ (paths) and @CFG_*@ (services.vehicle-state.*,
+# else defaults.* in perla.yaml) are filled in on install.
 #
 # Subscribes to can-bridge, runs the domain cores (speed, odometer, battery, energy, faults,
 # vehicle status, display) and serves their results on gRPC (VehicleStateService.Subscribe).
@@ -25,10 +26,10 @@ User=@USER@
 # /var/lib/perla (shared with the logger) and /var/lib/perla/state (odometer.json)
 StateDirectory=perla perla/state
 ExecStart=@BIN@ \
-    -addr @CFG_ADDR@ \
-    -bridge-addr @CFG_BRIDGE_ADDR@ \
-    -health-addr @CFG_HEALTH_ADDR@ \
-    -state-dir @CFG_STATE_DIR@ \
+    -addr @ADDR_VEHICLE_STATE@ \
+    -bridge-addr @ADDR_CAN_BRIDGE@ \
+    -health-addr @ADDR_HEALTH_MONITOR@ \
+    -state-dir @PATH_STATE_DIR@ \
     -faults-suffixes=@CFG_FAULTS_SUFFIXES@ \
     -log-level @CFG_LOG_LEVEL@ \
     -speed-left-frame @CFG_SPEED_LEFT_FRAME@ \
