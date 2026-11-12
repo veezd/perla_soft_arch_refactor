@@ -15,7 +15,8 @@ The previous design's ADRs live in
 | [0005](0005-csv-logs-parquet-archive.md) | CSV logs with `.part` recovery, periodic Parquet archive | accepted | old ADR 0007 |
 | [0006](0006-build-on-device-deployment.md) | Deployment by git checkout and build on the device | accepted | old docs 06 §5 (release artifacts) |
 | [0007](0007-health-via-status-reporter.md) | Health via a shared status reporter streaming to `health-monitor` | accepted | old docs 03 §6 (heartbeat + LWT) |
-| [0008](0008-config-perla-yaml-flags.md) | Configuration via `perla.yaml` rendered into unit flags | accepted | old docs 06 §2 (`/etc/perla/*.toml`) |
+| [0008](0008-config-perla-yaml-flags.md) | Configuration via `perla.yaml` rendered into unit flags | accepted, extended by 0009 | old docs 06 §2 (`/etc/perla/*.toml`) |
+| [0009](0009-shared-config-sections.md) | Shared settings in `perla.yaml` (endpoints, paths, jobs, defaults) | accepted | per-service copies of shared values (ADR 0008 sections) |
 
 Still valid from the old set: old ADR 0002 (Protobuf for contracts) and old ADR 0005
 (Go for services, C++/Qt for the screen, Python only for tools).

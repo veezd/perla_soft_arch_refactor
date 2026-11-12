@@ -19,7 +19,11 @@ Skrypty czytają ustawienia z `perla.yaml` w katalogu głównym:
 | `can.bitrate` | Bitrate, używany tylko dla prawdziwego adaptera |
 | `external` | Lista zewnętrznych repo (`name`, `kind: tool\|service`, `repo`, `ref`) |
 | `mosquitto.pitstop_addr` | Adres `host:port` brokera pitstopu, używany tylko przez `mosquitto.sh` (puste = `install` odmawia; ustaw w `perla.local.yaml`) |
-| `services.<nazwa>.<klucz>` | Ustawienia serwisu systemd, wstawiane do jego szablonu jako `@CFG_<KLUCZ>@` przy `services.sh install` |
+| `endpoints.<serwis>` | Adres `host:port`, na którym nasłuchuje serwer gRPC (`can-bridge`, `vehicle-state`, `health-monitor`). Trafia do `-addr` samego serwera i do adresów wszystkich jego klientów (`@ADDR_<SERWIS>@`). Porty muszą być unikalne |
+| `paths.<klucz>` | Katalogi danych współdzielone przez serwisy: `data_dir`, `logs_dir`, `archive_dir`, `state_dir` (`@PATH_<KLUCZ>@`, ścieżki absolutne pod `/var/lib/perla`) |
+| `jobs.<serwis>` | Okres zadania okresowego (timer systemd), np. `data-archiver: 4h`. Trafia do timera (`@JOB_PERIOD@`) i do `-periodic` health-monitora (`@PERIODIC_JOBS@`) |
+| `defaults.<klucz>` | Wartość domyślna dla `services.<nazwa>.<klucz>` we wszystkich serwisach, np. `log_level` |
+| `services.<nazwa>.<klucz>` | Ustawienia jednego serwisu, wstawiane do jego szablonu jako `@CFG_<KLUCZ>@` przy `services.sh install`; wygrywają z `defaults` |
 
 Repo z `external` trafiają do `tools/<name>_ext` albo `services/<name>_ext` i są ignorowane przez gita. Skrypty tylko je klonują, niczego w nich nie budują.
 
@@ -28,6 +32,11 @@ Repo z `external` trafiają do `tools/<name>_ext` albo `services/<name>_ext` i s
 ```yaml
 can:
   interface: can0
+endpoints:
+  can-bridge: localhost:50061   # serwer i wszyscy jego klienci przechodzą na nowy port
+services:
+  vehicle-state:
+    log_level: debug            # tylko ten serwis, reszta zostaje przy defaults.log_level
 ```
 
 Zwykłe wartości są podmieniane pojedynczo. **Listy, np. `external`, są zastępowane w całości.**
@@ -66,7 +75,7 @@ Opcja `--ref` służy do wycofania wersji (rollback): zamiast `git pull` robi `g
 ### `check.sh [opcje]`
 Diagnostyka. Nic nie zmienia, tylko raportuje PASS, WARN lub FAIL. Sprawdza:
 1. system i obsługę CAN w jądrze,
-2. narzędzia (`go`, `buf`, `uv`, `yq`, `ip`, `python3`) i poprawność `perla.yaml`,
+2. narzędzia (`go`, `buf`, `uv`, `yq`, `ip`, `python3`), poprawność `perla.yaml` i spójność jego wspólnych ustawień,
 3. `can-utils` i `cantool`,
 4. zawartość monorepo: czy `can-db` jest sklonowane, czy jest `main_dbc`, czy są repo zewnętrzne i wygenerowany kod,
 5. `go mod verify`, `go build`, `go vet`, `go test`, test integracyjny MQTT telemetry-uplink (`-tags integration`, tylko gdy jest binarka `mosquitto`, inaczej ostrzeżenie), `buf breaking` i `buf lint`.
@@ -115,7 +124,13 @@ Bez podanej nazwy `install` działa na wszystkie szablony, a pozostałe poleceni
 - `@BIN@`: ścieżka binarki,
 - `@CAN_IFACE@`: `can.interface`,
 - `@USER@`: użytkownik, który uruchomił skrypt,
-- `@CFG_<KLUCZ>@`: wartość `services.<nazwa>.<klucz>` z `perla.yaml` (klucz wielkimi literami, `-` → `_`, np. `services.data-logger.fsync_interval` → `@CFG_FSYNC_INTERVAL@`). Brak wartości dla użytego placeholdera przerywa instalację. Po zmianie ustawień uruchom ponownie `install`.
+- `@REPO@`: katalog główny repo,
+- `@CFG_<KLUCZ>@`: wartość `services.<nazwa>.<klucz>` z `perla.yaml`, a gdy serwis jej nie ustawia, `defaults.<klucz>` (klucz wielkimi literami, `-` → `_`, np. `services.data-logger.fsync_interval` → `@CFG_FSYNC_INTERVAL@`),
+- `@ADDR_<SERWIS>@`: `endpoints.<serwis>` (np. `@ADDR_CAN_BRIDGE@`),
+- `@PATH_<KLUCZ>@`: `paths.<klucz>` (np. `@PATH_LOGS_DIR@`),
+- `@JOB_PERIOD@`: `jobs.<nazwa>` instalowanego serwisu, `@PERIODIC_JOBS@`: wszystkie `jobs` jako `nazwa=okres,...`.
+
+Przed renderowaniem `install` sprawdza spójność wspólnych ustawień (unikalne porty, poprawne `host:port`, ścieżki absolutne, istniejące serwisy w `jobs` i w `critical`/`normal` health-monitora, brak sekcji `services.<nazwa>` bez szablonu) i przerywa przy problemie; to samo sprawdza `check.sh`. Niewypełniony placeholder też przerywa instalację, a klucz `services.<nazwa>.<klucz>`, którego nie używa żaden szablon (np. stary `health_addr` w `perla.local.yaml`), daje ostrzeżenie. Po zmianie ustawień uruchom ponownie `install`.
 
 Przykładowy szablon (skrócony `services/can-bridge/can-bridge.service`):
 
@@ -130,7 +145,7 @@ StartLimitIntervalSec=0
 Type=notify
 WatchdogSec=5
 User=@USER@
-ExecStart=@BIN@ -i @CAN_IFACE@ -addr @CFG_ADDR@ -health-addr @CFG_HEALTH_ADDR@ -log-level @CFG_LOG_LEVEL@
+ExecStart=@BIN@ -i @CAN_IFACE@ -addr @ADDR_CAN_BRIDGE@ -health-addr @ADDR_HEALTH_MONITOR@ -log-level @CFG_LOG_LEVEL@
 Restart=always
 RestartSec=1
 Nice=-10

@@ -6,7 +6,7 @@ The logger only stores what can-bridge delivers. Frames outside the DBC and fram
 
 ## Output
 
-Two logs, both under `data_dir` (default `/var/lib/perla/logs`):
+Two logs, both under `paths.logs_dir` (default `/var/lib/perla/logs`):
 
 | Directory | One row per | Columns |
 |-----------|-------------|---------|
@@ -52,18 +52,19 @@ After a reconnect, can-bridge first resends the last known frame of every ID wit
 
 ## Configuration
 
-Settings live in `perla.yaml` under `services.data-logger` and are filled into the unit on `scripts/services.sh install`:
+Settings live in `perla.yaml` under `services.data-logger` (shared values in `endpoints`, `paths` and `defaults`, [ADR 0009](../../docs/adr/0009-shared-config-sections.md)) and are filled into the unit on `scripts/services.sh install`:
 
 | Key | Flag | Default |
 |-----|------|---------|
-| `bridge_addr` | `-addr` | `localhost:50051` |
-| `health_addr` | `-health-addr` | `localhost:50053` (health-monitor) |
-| `data_dir` | `-dir` | `/var/lib/perla/logs` |
+| `endpoints.can-bridge` | `-addr` | `localhost:50051` |
+| `endpoints.health-monitor` | `-health-addr` | `localhost:50053` |
+| `paths.logs_dir` | `-dir` | `/var/lib/perla/logs` (data-archiver reads the same key) |
 | `fsync_interval` | `-fsync-interval` | `5s` |
 | `rotate_interval` | `-rotate-interval` | `1h` (UTC aligned, ≥ 1m) |
 | `rotate_size_mb` | `-rotate-size-mb` | `512` |
+| `log_level`, else `defaults.log_level` | `-log-level` | `info` (`debug\|info\|warn\|error`) |
 
-`-log-level debug|info|warn|error` is also available (an invalid value exits with code 2); it has no `perla.yaml` key and the unit does not pass it.
+Invalid values exit with code 2.
 
 ## Health and watchdog
 

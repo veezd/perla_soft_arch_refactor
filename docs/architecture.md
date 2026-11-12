@@ -86,7 +86,7 @@ flowchart LR
 | `perlakit` (`services/internal/perlakit/`) | exists (library) | Shared Go plumbing: bridge client, logging, systemd notify, clock, freshness, atomic file, status reporter |
 | `dashboard` | out of scope | Will later consume `vehicle-state` `Subscribe(DISPLAY)` |
 
-### 4.1. Addresses and ports (defaults in `perla.yaml`)
+### 4.1. Addresses and ports (`endpoints` in `perla.yaml`)
 
 | Service | Listens | Connects to |
 |---|---|---|
@@ -273,7 +273,7 @@ are optional hardening (plan task 20), not on the critical path.
 
 ## 9. Deployment and configuration
 
-([ADR 0006](adr/0006-build-on-device-deployment.md), [ADR 0008](adr/0008-config-perla-yaml-flags.md))
+([ADR 0006](adr/0006-build-on-device-deployment.md), [ADR 0008](adr/0008-config-perla-yaml-flags.md), [ADR 0009](adr/0009-shared-config-sections.md))
 
 - The car holds a git checkout. `scripts/update.sh [--services] [--ref <tag>]` pulls
   (or checks out a tag for rollback), syncs `can-db/`, generates, builds on the device
@@ -281,9 +281,13 @@ are optional hardening (plan task 20), not on the critical path.
 - `scripts/services.sh install <name>` installs `build/<name>` as
   `/usr/local/bin/perla-<name>` and renders `services/<name>/<name>.service` (+ `.timer`)
   with `@BIN@`, `@USER@`, `@CAN_IFACE@`, `@REPO@`, `@CFG_<KEY>@` from `perla.yaml`
-  `services.<name>.*`. Services read **flags only**, validate them at startup and
-  exit 2 with a clear message on invalid values.
-- Every new service adds a `services.<name>` section to `perla.yaml` and a unit
+  `services.<name>.*` (else `defaults.*`), and the shared `@ADDR_<NAME>@` (`endpoints`),
+  `@PATH_<KEY>@` (`paths`), `@JOB_PERIOD@`/`@PERIODIC_JOBS@` (`jobs`)
+  ([ADR 0009](adr/0009-shared-config-sections.md)); install validates the shared values
+  first. Services read **flags only**, validate them at startup and exit 2 with a clear
+  message on invalid values.
+- Every new service adds a `services.<name>` section to `perla.yaml` (only its own settings;
+  a gRPC server also adds `endpoints.<name>`, a timer job `jobs.<name>`) and a unit
   template next to its code.
 - State: `/var/lib/perla/` (`StateDirectory=perla`): `logs/`, `archive/`, `state/odometer.json`.
 

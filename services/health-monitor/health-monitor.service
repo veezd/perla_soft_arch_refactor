@@ -2,7 +2,7 @@
 # @BIN@, @CAN_IFACE@, @USER@, @ADDR_*@ (endpoints), @PATH_*@ (paths), @PERIODIC_JOBS@ (jobs as
 # name=period,...) and @CFG_*@ (services.health-monitor.*, else defaults.* in perla.yaml) are filled in on install.
 #
-# Reads only: /sys, /proc, statfs(<data_dir>), `ip -details -json link show <iface>` and, when the
+# Reads only: /sys, /proc, statfs(<paths.data_dir>), `ip -details -json link show <iface>` and, when the
 # firmware sysfs file is missing, `vcgencmd get_throttled` (needs access to /dev/vcio, group video).
 # No capabilities needed. List flags use the -flag=value form so an empty list in perla.yaml stays valid.
 #

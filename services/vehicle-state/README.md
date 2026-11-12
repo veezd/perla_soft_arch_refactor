@@ -128,7 +128,9 @@ systemd: `READY=1` once the gRPC listener is open (bridge and health-monitor may
 | `-log-level` | `info` | `debug`, `info`, `warn`, `error` |
 
 Invalid values exit with code 2 and a message. Deployed through `perla.yaml`
-`services.vehicle-state.*` and `vehicle-state.service` (`Type=notify`, `WatchdogSec=5`,
+`services.vehicle-state.*` (`-addr` from `endpoints.vehicle-state`, `-bridge-addr` and
+`-health-addr` from `endpoints.can-bridge`/`endpoints.health-monitor`, `-state-dir` from
+`paths.state_dir`, `-log-level` from `log_level`, else `defaults.log_level`; [ADR 0009](../../docs/adr/0009-shared-config-sections.md)) and `vehicle-state.service` (`Type=notify`, `WatchdogSec=5`,
 `StateDirectory=perla perla/state`, `Nice=-5`, `TimeoutStopSec=10`);
 `scripts/services.sh install vehicle-state`.
 
