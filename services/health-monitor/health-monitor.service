@@ -1,7 +1,8 @@
 # Template, installed by scripts/services.sh as /etc/systemd/system/perla-health-monitor.service.
-# @BIN@, @CAN_IFACE@, @USER@ and @CFG_*@ (services.health-monitor.* in perla.yaml) are filled in on install.
+# @BIN@, @CAN_IFACE@, @USER@, @ADDR_*@ (endpoints), @PATH_*@ (paths), @PERIODIC_JOBS@ (jobs as
+# name=period,...) and @CFG_*@ (services.health-monitor.*, else defaults.* in perla.yaml) are filled in on install.
 #
-# Reads only: /sys, /proc, statfs(<data_dir>), `ip -details -json link show <iface>` and, when the
+# Reads only: /sys, /proc, statfs(<paths.data_dir>), `ip -details -json link show <iface>` and, when the
 # firmware sysfs file is missing, `vcgencmd get_throttled` (needs access to /dev/vcio, group video).
 # No capabilities needed. List flags use the -flag=value form so an empty list in perla.yaml stays valid.
 #
@@ -17,7 +18,7 @@ StartLimitIntervalSec=0
 # READY=1 once the first evaluation is done, WATCHDOG=1 while the sampling loop makes progress
 Type=notify
 User=@USER@
-ExecStart=@BIN@ -addr @CFG_ADDR@ -critical=@CFG_CRITICAL@ -normal=@CFG_NORMAL@ -periodic=@CFG_PERIODIC@ -heartbeat-timeout @CFG_HEARTBEAT_TIMEOUT@ -can-iface @CAN_IFACE@ -data-dir @CFG_DATA_DIR@ -cpu-temp-warn-c @CFG_CPU_TEMP_WARN_C@ -disk-free-warn-pct @CFG_DISK_FREE_WARN_PCT@ -min-plausible-year @CFG_MIN_PLAUSIBLE_YEAR@ -log-level @CFG_LOG_LEVEL@
+ExecStart=@BIN@ -addr @ADDR_HEALTH_MONITOR@ -critical=@CFG_CRITICAL@ -normal=@CFG_NORMAL@ -periodic=@PERIODIC_JOBS@ -heartbeat-timeout @CFG_HEARTBEAT_TIMEOUT@ -can-iface @CAN_IFACE@ -data-dir @PATH_DATA_DIR@ -cpu-temp-warn-c @CFG_CPU_TEMP_WARN_C@ -disk-free-warn-pct @CFG_DISK_FREE_WARN_PCT@ -min-plausible-year @CFG_MIN_PLAUSIBLE_YEAR@ -log-level @CFG_LOG_LEVEL@
 Restart=always
 RestartSec=1
 WatchdogSec=5

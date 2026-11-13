@@ -53,7 +53,7 @@ The project targets Linux due to its dependency on the SocketCAN kernel subsyste
 ### Configuration & Environment
 
 - **Configuration Files**:
-  - `perla.yaml`: Monorepo settings (CAN interface, bitrate, service addresses, intervals, external repos).
+  - `perla.yaml`: Monorepo settings (CAN interface, bitrate, shared `endpoints`/`paths`/`jobs`/`defaults`, per-service settings, external repos).
   - `perla.local.yaml`: Optional per-machine overrides (git-ignored).
 - **Environment Variables**:
   - `NO_COLOR`: Disables ANSI color output in repo scripts (`scripts/lib/common.sh`).
@@ -62,7 +62,7 @@ The project targets Linux due to its dependency on the SocketCAN kernel subsyste
   - `SUDO_USER`: Read by `scripts/services.sh` to assign service user permissions.
 - **Filesystem & Permissions**:
   - Root / `sudo` privileges: Required for `scripts/can.sh` (network interface management) and `scripts/services.sh` (systemd unit installation into `/etc/systemd/system` and binaries into `/usr/local/bin`).
-  - Data directories: `/var/lib/perla/logs` (CSV logs) and `/var/lib/perla/archive` (Parquet archives), defined in `perla.yaml` and provisioned via systemd `StateDirectory=perla`.
+  - Data directories: `/var/lib/perla/logs` (CSV logs) and `/var/lib/perla/archive` (Parquet archives), defined in `perla.yaml` (`paths`) and provisioned via systemd `StateDirectory=perla`.
 
 ### Build & Test Commands
 
@@ -91,7 +91,7 @@ Need bash, git and [mikefarah/yq](https://github.com/mikefarah/yq) v4. Run `scri
 | `can.sh install\|uninstall` | Install systemd-networkd config from `deploy/systemd-networkd/` so `vcan0` and every `can*` adapter come up at boot |
 | `clean.sh [--all] [-y]` | Remove generated output; `--all` also empties `can-db/` and external clones |
 
-Service unit templates may use `@BIN@`, `@CAN_IFACE@`, `@USER@` and `@CFG_<KEY>@` (from `services.<name>.<key>` in `perla.yaml`), filled in on install.
+Service unit templates may use `@BIN@`, `@CAN_IFACE@`, `@USER@`, `@REPO@`, `@CFG_<KEY>@` (from `services.<name>.<key>`, else `defaults.<key>` in `perla.yaml`), `@ADDR_<NAME>@` (`endpoints`), `@PATH_<KEY>@` (`paths`) and `@JOB_PERIOD@`/`@PERIODIC_JOBS@` (`jobs`), filled in on install (see [ADR 0009](docs/adr/0009-shared-config-sections.md)).
 
 ## Services
 

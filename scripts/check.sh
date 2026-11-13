@@ -349,6 +349,12 @@ if [ "$CONFIG_OK" = true ]; then
     else
         check_pass "perla.yaml" "Loaded"
     fi
+    if CONFIG_PROBLEMS="$(validate_config)"; then
+        check_pass "perla.yaml shared settings" "endpoints, jobs and service lists consistent"
+    else
+        check_fail "perla.yaml shared settings" "$(head -n1 <<<"$CONFIG_PROBLEMS")" \
+            "All problems: $(tr '\n' ';' <<<"$CONFIG_PROBLEMS")"
+    fi
 elif has_yq; then
     check_fail "perla.yaml" "Missing, unreadable or can_db.main_dbc not set" \
         "Run 'yq . perla.yaml perla.local.yaml' to find the problem."

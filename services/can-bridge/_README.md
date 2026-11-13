@@ -32,9 +32,9 @@ signals (`*_NODE`) is delivered with empty `signals` and the payload in `raw_dat
 | Flag | Default | `perla.yaml` | Meaning |
 |------|---------|--------------|---------|
 | `-i` | `vcan0` | `can.interface` | SocketCAN interface (`can*`, `vcan*`) |
-| `-addr` | `localhost:50051` | `services.can-bridge.addr` | gRPC listen address |
-| `-health-addr` | `localhost:50053` | `services.can-bridge.health_addr` | health-monitor gRPC address |
-| `-log-level` | `info` | `services.can-bridge.log_level` | `debug\|info\|warn\|error` |
+| `-addr` | `localhost:50051` | `endpoints.can-bridge` | gRPC listen address (its clients get the same value) |
+| `-health-addr` | `localhost:50053` | `endpoints.health-monitor` | health-monitor gRPC address |
+| `-log-level` | `info` | `services.can-bridge.log_level`, else `defaults.log_level` | `debug\|info\|warn\|error` |
 
 Every flag is validated at startup and an invalid value exits with code 2 (ADR 0008):
 - `-log-level`;

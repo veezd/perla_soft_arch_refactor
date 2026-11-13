@@ -100,6 +100,58 @@ cfg() {
     yq "$1 // \"\"" <<<"$PERLA_CONFIG"
 }
 
+# validate_config: checks the values that tie services together (endpoints, paths, jobs, the
+# health-monitor service lists, services.<name> sections). Prints one problem per line and
+# returns 1 when there is any. Needs load_config first.
+validate_config() {
+    local -a problems=() items=()
+    local -A known=() ports=()
+    local name value port key item
+    while IFS= read -r name; do
+        [ -n "$name" ] && known["$name"]=1
+    done < <(service_templates)
+
+    while IFS='=' read -r name value; do
+        [ -n "$name" ] || continue
+        [ -n "${known[$name]:-}" ] || problems+=("endpoints.$name: no service template services/$name/$name.service")
+        port="${value##*:}"
+        if [[ "$value" != *:* || ! "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+            problems+=("endpoints.$name: '$value' is not host:port with a port 1..65535")
+        elif [ -n "${ports[$port]:-}" ]; then
+            problems+=("endpoints.$name: port $port is already used by endpoints.${ports[$port]}")
+        else
+            ports["$port"]="$name"
+        fi
+    done < <(cfg '(.endpoints // {}) | to_entries | .[] | .key + "=" + (.value | tostring)')
+
+    while IFS='=' read -r key value; do
+        [ -n "$key" ] || continue
+        [[ "$value" == /* ]] || problems+=("paths.$key: '$value' is not an absolute path")
+    done < <(cfg '(.paths // {}) | to_entries | .[] | .key + "=" + (.value | tostring)')
+
+    while IFS='=' read -r name value; do
+        [ -n "$name" ] || continue
+        [ -f "$ROOT_DIR/services/$name/$name.timer" ] || problems+=("jobs.$name: no timer template services/$name/$name.timer")
+        [ -n "$value" ] || problems+=("jobs.$name: period is empty")
+    done < <(cfg '(.jobs // {}) | to_entries | .[] | .key + "=" + (.value | tostring)')
+
+    for key in critical normal; do
+        IFS=',' read -ra items <<<"$(cfg ".services[\"health-monitor\"].$key")"
+        for item in "${items[@]}"; do
+            item="${item//[[:space:]]/}"
+            [ -z "$item" ] || [ -n "${known[$item]:-}" ] || problems+=("services.health-monitor.$key: unknown service '$item'")
+        done
+    done
+
+    while IFS= read -r name; do
+        [ -z "$name" ] || [ -n "${known[$name]:-}" ] || problems+=("services.$name: no service template services/$name/$name.service")
+    done < <(cfg '(.services // {}) | keys | .[]')
+
+    [ ${#problems[@]} -eq 0 ] && return 0
+    printf '%s\n' "${problems[@]}"
+    return 1
+}
+
 # ext_field <index> <field>: prints a field of the external repo at that index
 ext_field() {
     cfg ".external[$1].$2"

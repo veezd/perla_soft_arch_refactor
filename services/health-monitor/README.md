@@ -84,19 +84,19 @@ health-monitor reads exactly one thing from other services besides their state:
 
 ## Flags
 
-| Flag | Default | `perla.yaml` (`services.health-monitor.`) | Meaning |
+| Flag | Default | `perla.yaml` (`services.health-monitor.` unless shown in full) | Meaning |
 |------|---------|--------------------------------------------|---------|
-| `-addr` | `localhost:50053` | `addr` | gRPC listen address |
+| `-addr` | `localhost:50053` | `endpoints.health-monitor` | gRPC listen address (every reporter gets the same value) |
 | `-critical` | `can-bridge,vehicle-state` | `critical` | OFFLINE/FAILED ⇒ FAILED |
 | `-normal` | `data-logger,telemetry-uplink` | `normal` | OFFLINE/FAILED ⇒ DEGRADED |
-| `-periodic` | `data-archiver=4h` | `periodic` | `name=period` list; 3 periods without an `OK` report ⇒ DEGRADED |
+| `-periodic` | `data-archiver=4h` | `jobs` (unit: `@PERIODIC_JOBS@`) | `name=period` list, the same periods as the jobs' timers; 3 periods without an `OK` report ⇒ DEGRADED |
 | `-heartbeat-timeout` | `3s` | `heartbeat_timeout` | no report ⇒ OFFLINE |
 | `-can-iface` | `vcan0` | `can.interface` (unit: `@CAN_IFACE@`) | interface for state/restarts |
-| `-data-dir` | `/var/lib/perla` | `data_dir` | `statfs` target |
+| `-data-dir` | `/var/lib/perla` | `paths.data_dir` | `statfs` target |
 | `-cpu-temp-warn-c` | `80` | `cpu_temp_warn_c` | |
 | `-disk-free-warn-pct` | `10` | `disk_free_warn_pct` | |
 | `-min-plausible-year` | `2026` | `min_plausible_year` | |
-| `-log-level` | `info` | `log_level` | `debug\|info\|warn\|error` |
+| `-log-level` | `info` | `log_level`, else `defaults.log_level` | `debug\|info\|warn\|error` |
 
 Invalid values exit with code 2 and a message: empty names, a name in two lists, a
 periodic job also listed as critical/normal, non-positive timeout or period, disk

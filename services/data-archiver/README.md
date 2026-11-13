@@ -48,18 +48,19 @@ Each delete is logged at `warn` and counted in `deleted_for_retention`.
 
 ## Configuration
 
-Settings live in `perla.yaml` under `services.data-archiver` and are filled into the unit and timer on `scripts/services.sh install`:
+Settings live in `perla.yaml` under `services.data-archiver` (shared values in `paths`, `jobs`, `endpoints` and `defaults`, [ADR 0009](../../docs/adr/0009-shared-config-sections.md)) and are filled into the unit and timer on `scripts/services.sh install`:
 
 | Key | Where | Default |
 |-----|-------|---------|
-| `logs_dir` | `-logs-dir` | `/var/lib/perla/logs` (must match data-logger `data_dir`) |
-| `archive_dir` | `-archive-dir` | `/var/lib/perla/archive` |
-| `window` | timer `OnUnitActiveSec` | `4h` (systemd time span) |
+| `paths.logs_dir` | `-logs-dir` | `/var/lib/perla/logs` (the same key data-logger writes to) |
+| `paths.archive_dir` | `-archive-dir` | `/var/lib/perla/archive` |
+| `jobs.data-archiver` | timer `OnUnitActiveSec` | `4h` (systemd time span; health-monitor's `-periodic` gets the same period) |
 | `min_free_pct` | `-min-free-pct` | `15` (0 = no free-space threshold; must be < 100) |
 | `max_archive_gb` | `-max-archive-gb` | `0` (no cap; GiB, fractions allowed) |
-| `health_addr` | `-health-addr` | `localhost:50053` (health-monitor) |
+| `endpoints.health-monitor` | `-health-addr` | `localhost:50053` |
+| `log_level`, else `defaults.log_level` | `-log-level` | `info` (`debug\|info\|warn\|error`) |
 
-`-log-level debug|info|warn|error` is also available (no `perla.yaml` key, not passed by the unit). Invalid values exit with code 2.
+Invalid values exit with code 2.
 
 The timer also fires 5 minutes after boot, so a run missed while the PC was off is caught up.
 

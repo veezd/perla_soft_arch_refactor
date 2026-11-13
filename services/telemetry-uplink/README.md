@@ -73,19 +73,19 @@ The pitstop telegraf `inputs.mqtt_consumer` subscribes to `messages`, and its st
 
 ## Configuration
 
-Settings live in `perla.yaml` under `services.telemetry-uplink` and are filled into the unit on `scripts/services.sh install`. Invalid values make the service exit with code 2.
+Settings live in `perla.yaml` under `services.telemetry-uplink` (shared values in `endpoints` and `defaults`, [ADR 0009](../../docs/adr/0009-shared-config-sections.md)) and are filled into the unit on `scripts/services.sh install`. Invalid values make the service exit with code 2.
 
 | Key | Flag | Default |
 |-----|------|---------|
-| `bridge_addr` | `-addr` | `localhost:50051` |
-| `health_addr` | `-health-addr` | `localhost:50053` (health-monitor) |
+| `endpoints.can-bridge` | `-addr` | `localhost:50051` |
+| `endpoints.health-monitor` | `-health-addr` | `localhost:50053` |
 | `mqtt_host` | `-mqtt-host` | `localhost` |
 | `mqtt_port` | `-mqtt-port` | `1883` |
 | (not in the unit) | `-client-id` | `perla-telemetry-uplink` |
 | `topic` | `-topic` | `messages` (no `+` or `#`) |
 | `send_interval` | `-send-interval` | `500ms` (> 0) |
 | `buffer_batches` | `-buffer-batches` | `60` (>= 1) |
-| (not in the unit) | `-log-level` | `info` (`debug`, `info`, `warn`, `error`) |
+| `log_level`, else `defaults.log_level` | `-log-level` | `info` (`debug`, `info`, `warn`, `error`) |
 
 The bridge to the pitstop has its own key, `mosquitto.pitstop_addr` (`host:port`), used only by `scripts/mosquitto.sh`.
 
