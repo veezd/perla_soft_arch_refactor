@@ -77,7 +77,6 @@ func main() {
 		slog.Warn("gRPC listens on a non-loopback address", "addr", *addr)
 	}
 
-	// Przy bledzie konczymy z kodem != 0, systemd (Restart=always) podniesie usluge ponownie.
 	if err := run(*ifName, *addr, *healthAddr); err != nil {
 		slog.Error("can-bridge stopped", "err", err)
 		os.Exit(1)
@@ -85,9 +84,11 @@ func main() {
 }
 
 func run(ifName, addr, healthAddr string) error {
+	// Utworzenie głównego kontekstu programu odpowiedzialnego za gracefull-shutdown.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// Blok odpowiedzialny za inicjalizacje zegara i reportera zdrowia usługi.
 	clk := clock.Real()
 	rep := status.New("can-bridge", "", status.Options{Addr: healthAddr, Clock: clk})
 	repCtx, repCancel := context.WithCancel(context.Background())
@@ -101,9 +102,12 @@ func run(ifName, addr, healthAddr string) error {
 		time.Sleep(failedFlushDelay)
 		return err
 	}
+
+	// Sygnalizuje reporterowi że program się kończy i należy o tym poinformować health-monitor.
+	// Timeout to czas kiedy reporter może to zrobić, inaczej program się kończy.
 	stopCtx, cancel := context.WithTimeout(context.Background(), reporterStopTimeout)
 	defer cancel()
-	rep.Stop(stopCtx) // przed repCancel, zeby STOPPING doszlo do health-monitor
+	rep.Stop(stopCtx) // przed repCancel, zeby STOPPING doszlo do health-monitor.
 	return nil
 }
 
