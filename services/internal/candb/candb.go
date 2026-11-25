@@ -13,10 +13,22 @@ import (
 	candbgen "github.com/Eko-Energia/Perla-main/services/internal/candb/gen"
 )
 
+/*
+Pomysl na poprawe: dodac opcje tworzenia databaseow sygnalow z tylko interesujacych dany program sygnalow (mniejszy obiekt bedzie).
+*/
+
 var (
+	/*
+		sync.OnceValue służy do leniwej inicjalizacji database, struktury która min. zawiera slice'y wskaźników na
+		"messages" i  "nodes" wygenerowanych z pliku dbc.
+	*/
 	database = sync.OnceValue(func() *descriptor.Database {
 		return candbgen.Messages().Database()
 	})
+	/*
+		byName to mapa, w której kluczami są nazwy wiadomości jako string a wartości deskryptory tejże wiadomości.
+		Deskryptory to struktury które zawierają wszystkie dane o konkretnej wiadomości które można wywnioskować z dbc.
+	*/
 	byName = sync.OnceValue(func() map[string]*descriptor.Message {
 		db := database()
 		idx := make(map[string]*descriptor.Message, len(db.Messages))
@@ -27,16 +39,16 @@ var (
 	})
 )
 
-// Database zwraca opis calego DBC. Wspolny dla procesu, nie wolno go modyfikowac.
+// Database zwraca opis calego DBC. Wspólny dla jednego procesu (serwisu), nie można modyfikować.
 func Database() *descriptor.Database { return database() }
 
-// MessageByName zwraca ramke o nazwie z DBC.
+// MessageByName zwraca deskryptor ramki pasującej do argumentu. Gdy nie ma ramki o danej nazwie w database ok = false.
 func MessageByName(name string) (*descriptor.Message, bool) {
 	m, ok := byName()[name]
 	return m, ok
 }
 
-// IDByName zwraca ID ramki o nazwie z DBC.
+// IDByName zwraca ID ramki o nazwie z DBC. Gdy nie ma ramki o ID w database ok = false.
 func IDByName(name string) (uint32, bool) {
 	m, ok := MessageByName(name)
 	if !ok {
@@ -67,6 +79,7 @@ func IDsWithSuffix(suffixes ...string) []uint32 {
 }
 
 // ValueTable zwraca wpisy VAL_ sygnalu (wartosc -> opis) albo nil, gdy sygnalu lub tabeli nie ma.
+// Używane gdy sygnał ma enumeracyjne wartości.
 func ValueTable(message, signal string) map[int64]string {
 	s := findSignal(message, signal)
 	if s == nil || len(s.ValueDescriptions) == 0 {
@@ -79,6 +92,7 @@ func ValueTable(message, signal string) map[int64]string {
 	return table
 }
 
+// findSignal sprawdza czy wiadomość ma podany sygnał
 func findSignal(message, signal string) *descriptor.Signal {
 	m, ok := MessageByName(message)
 	if !ok {
