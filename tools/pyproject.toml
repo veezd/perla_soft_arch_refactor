@@ -1,0 +1,27 @@
+[project]
+name = "tools"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "veezd", email = "ilelito@student.agh.edu.pl" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "perla-grpc-gen",
+]
+
+[project.scripts]
+tools = "tools:main"
+
+[build-system]
+requires = ["uv_build>=0.12.24,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.workspace]
+members = [
+    "grpc-gen",
+]
+
+[tool.uv.sources]
+perla-grpc-gen = { workspace = true }
