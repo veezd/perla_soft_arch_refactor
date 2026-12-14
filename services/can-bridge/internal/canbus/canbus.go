@@ -61,15 +61,23 @@ func Open(ctx context.Context, ifName string) (*Bus, error) {
 }
 
 func openRaw(ifName string) (*os.File, error) {
+	// ifName musi byc aktywnym na urzadzeniu interfejsem (sprawdz "ip link")
 	ifi, err := net.InterfaceByName(ifName)
 	if err != nil {
 		return nil, err
 	}
+
 	// nieblokujace gniazdo, zeby os.File podpial je pod poller Go i Close odblokowal odczyt
 	fd, err := unix.Socket(unix.AF_CAN, unix.SOCK_RAW|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, unix.CAN_RAW)
+	// AF_CAN okresla ze gniazdo bedzie pracowac z CAN'em
+	// SOCK_RAW czyste bity z magistrali typu 123#BEE1
+	// SOCK_NONBLOCK nie blokowanie wątku gdy nie ma ramek / przepelni sie bufor nadawczy
+	// SOCK_CLOEXEC potomne procesy dziedziczą deskryptory rodzica, dziecko mogloby sie laczyc z CAN'em, ta flaga temu zapobiega.
+	// W tym przypadku flaga raczej nie obowiazkowa.
 	if err != nil {
 		return nil, fmt.Errorf("socket: %w", err)
 	}
+
 	// Kernel dopisuje do kazdej wiadomosci licznik ramek zgubionych przez pelny bufor gniazda
 	// (cmsg pojawia sie dopiero po pierwszej zgubionej ramce), dzieki temu straty sa widoczne.
 	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RXQ_OVFL, 1); err != nil {

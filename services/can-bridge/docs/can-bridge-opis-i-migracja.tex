@@ -1,0 +1,909 @@
+% can-bridge — dokument opisowy i porównanie z dbc-can-bridge
+% Kompilacja: xelatex (2 przebiegi)
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{fontspec}
+\setmainfont{TeX Gyre Termes}
+\setsansfont{TeX Gyre Heros}
+\setmonofont{TeX Gyre Cursor}[Scale=0.88]
+\usepackage[polish]{babel}
+\usepackage{geometry}
+\geometry{a4paper,margin=2.3cm,headheight=14pt}
+\setlength{\emergencystretch}{3em}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{longtable,booktabs,array}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{
+  pdftitle={can-bridge — most CAN↔gRPC: dokument opisowy i porównanie migracyjne},
+  pdfauthor={Eko Energia — projekt Perla},
+  pdfsubject={Idea działania, technologie, przepływ informacji, użycie; porównanie z dbc-can-bridge},
+}
+
+\definecolor{acc}{HTML}{0F4C5C}
+\definecolor{acc2}{HTML}{1B6B4F}
+\definecolor{lightbg}{HTML}{F2F6F7}
+
+\titleformat{\section}{\Large\sffamily\bfseries\color{acc}}{\thesection.}{0.6em}{}
+\titleformat{\subsection}{\large\sffamily\bfseries\color{acc}}{\thesubsection.}{0.6em}{}
+\titleformat{\subsubsection}{\normalsize\sffamily\bfseries}{\thesubsubsection.}{0.6em}{}
+\titlespacing{\section}{0pt}{16pt}{8pt}
+\titlespacing{\subsection}{0pt}{12pt}{6pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\color{black!55}can-bridge — dokument opisowy i porównanie migracyjne}
+\fancyhead[R]{\small\sffamily\color{black!55}\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  frame=single,
+  framesep=4pt,
+  backgroundcolor=\color{lightbg},
+  rulecolor=\color{black!25},
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+}
+
+\newtcolorbox{keybox}[1][Idea]{%
+  enhanced, breakable, colback=lightbg, colframe=acc,
+  boxrule=0.6pt, arc=2pt, left=6pt, right=6pt, top=5pt, bottom=5pt,
+  title={\sffamily\bfseries #1}, fonttitle=\color{white}}
+
+\newtcolorbox{notebox}[1][Uwaga]{%
+  enhanced, breakable, colback=white, colframe=acc2,
+  boxrule=0.6pt, arc=2pt, left=6pt, right=6pt, top=5pt, bottom=5pt,
+  title={\sffamily\bfseries #1}, fonttitle=\color{white}}
+
+\newcommand{\code}[1]{\texttt{#1}}
+
+\begin{document}
+
+% ======================= STRONA TYTUŁOWA =======================
+\thispagestyle{empty}
+\begin{center}
+  \vspace*{18mm}
+  {\color{acc}\rule{\textwidth}{2pt}}\\[10mm]
+  {\sffamily\Huge\bfseries\color{acc} can-bridge}\\[6mm]
+  {\sffamily\Large Most między fizyczną magistralą CAN\\a mikroserwisami pojazdu Perla}\\[12mm]
+  {\sffamily\large Dokument opisowy: idea działania, wykorzystane technologie,\\
+  przepływ informacji, użycie\\[2mm]
+  oraz porównanie z poprzednią generacją aplikacji (\code{dbc-can-bridge})}\\[14mm]
+  {\color{acc}\rule{\textwidth}{2pt}}
+\end{center}
+\vspace{10mm}
+
+\begin{center}
+\begin{tabular}{ll}
+  \textbf{Usługa} & \code{services/can-bridge} (monorepo \code{perla\_soft\_arch\_refactor})\\
+  \textbf{Technologie} & Go 1.27, gRPC / Protocol Buffers, SocketCAN, systemd\\
+  \textbf{Zastępuje} & \code{dbc-can-bridge} (Rust, WebSocket/JSON, v0.1.9)\\
+  \textbf{Data} & 14 grudnia 2026\\
+\end{tabular}
+\end{center}
+
+\vfill
+\begin{notebox}[Jak czytać ten dokument]
+Część I (rozdz.\,1–6) opisuje obecną aplikację: po co istnieje, jak działa, jakich
+technologii używa i jak się jej używa — bez wchodzenia w szczegóły implementacji.
+Część II (rozdz.\,7–9) porównuje ją z codebase'em, który zastępuje
+(\code{dbc-can-bridge} w~Rust), zmiana po zmianie, wraz z~uzasadnieniem zgodności
+z~dobrymi praktykami programistycznymi.
+\end{notebox}
+\clearpage
+
+\tableofcontents
+\clearpage
+
+% ======================= 1. CEL =======================
+\section{Cel i zakres dokumentu}
+
+Dokument wyjaśnia ideę działania \code{can-bridge} — aplikacji odbierającej ramki
+z~fizycznego portu CAN pojazdu i~udostępniającej je pozostałym usługom systemu.
+Nie jest to opis linia po linii: interesuje nas \emph{pomysł}, \emph{przepływ informacji},
+\emph{wykorzystane technologie} i~\emph{sposób użycia}, a~także — zgodnie z~zamówieniem —
+porównanie z~codebase'em, który ta aplikacja zastępuje: projektem
+\code{dbc-can-bridge} (Rust + WebSocket/JSON), w~celu pokazania, \textbf{co} zostało
+zmienione, \textbf{na co} i~\textbf{dlaczego} nowy wybór jest lepszy oraz zgodny
+z~dobrymi praktykami inżynierii oprogramowania.
+
+Zakres obejmuje wyłącznie katalog \code{services/can-bridge} i~jego podkatalogi wraz
+z~bezpośrednim kontekstem monorepo wymaganym do zrozumienia (kontrakty
+w~\code{proto/}, baza DBC w~\code{can-db/}, wspólne biblioteki \code{perlakit}).
+
+% ======================= 2. IDEA =======================
+\section{Idea działania i rola w systemie}
+
+\subsection{Problem, który rozwiązuje can-bridge}
+
+Pojazd elektryczny ma na pokładzie wiele sterowników (BMS, silniki, ładowarka,
+tablica wskaźników\ldots), które komunikują się magistralą CAN. Pozostałe
+oprogramowanie pokładowe — rejestrator danych, telemetria, logika stanu pojazdu —
+chce mieć dostęp do tych danych w~formie \emph{zrozumiałej} (nazwane sygnały
+fizyczne, np. \code{Battery\_Voltage} o~wartości 48{,}5\,V), a~nie w~formie surowych
+8~bajtów ramki.
+
+Problem polega na tym, że:
+\begin{itemize}[itemsep=1pt, topsep=3pt]
+  \item tylko \emph{jeden} proces powinien otwierać gniazdo CAN — inaczej każdy
+        serwis musiałby sam parsować DBC, dublować logikę i~rywalizować o~ramki;
+  \item dekodowanie ramek wg bazy DBC jest wspólne dla wszystkich klientów;
+  \item usługa pracuje w~czasie zbliżonym do rzeczywistego przy ograniczonych
+        zasobach (Raspberry~Pi) i~nie może tracić ramek, gdy któryś klient
+        „przysypia”.
+\end{itemize}
+
+\subsection{Rola w systemie (jedyny właściciel magistrali)}
+
+Decyzją architektoniczną (ADR 0001) \code{can-bridge} jest \textbf{jedynym procesem na
+pojeździe, który dotyka magistrali CAN}. Reszta systemu — \code{data-logger},
+\code{telemetry-uplink}, \code{vehicle-state} — łączy się z~nim po gRPC przez wspólnego
+klienta (\code{perlakit/bridgeclient}) i~subskrybuje interesujące ją ramki. Część
+z~nich może też \emph{nadawać} ramki sterujące (RPC \code{Transmit}), które
+\code{can-bridge} koduje wg DBC i~wystawia na magistralę.
+
+\begin{keybox}[Idea w pigułce]
+\code{can-bridge} to \textbf{broker ramek CAN}: jedyny proces, który czyta surowe
+ramki z~gniazda SocketCAN, dekoduje je raz (wg bazy DBC), buforuje ostatnią
+wartość każdej ramki i~rozsyła zdekodowane dane do wszystkich zainteresowanych
+serwisów przez strumienie gRPC — a~w~drodze powrotnej koduje polecenia klientów
+na ramki i~wystawia je na magistralę. Nikt poza nim nie zna szczegółów CAN ani DBC.
+\end{keybox}
+
+\subsection{Zasada działania w trzech zdaniach}
+
+\begin{enumerate}[itemsep=1pt, topsep=3pt]
+  \item \textbf{Odbiór:} pętla odbioru czyta gniazdo \code{AF\_CAN}
+        (\code{recvmsg}), znacznikuje ramkę dwoma zegarami (czas ścienny
+        + \code{CLOCK\_MONOTONIC}), dekoduje sygnały wg DBC i~publikuje do
+        subskrybentów; ramki spoza DBC są pomijane po cichu, błędne — zliczane.
+  \item \textbf{Subskrypcja:} klient otwiera jeden, długowieczny strumień
+        \code{Subscribe} i~w~dowolnym momencie dodaje/usuwa identyfikatory ramek
+        (\code{add}/\code{remove}); po każdym \code{add} dostaje natychmiast
+        najświeższą zbuforowaną ramkę każdego ID (snapshot), a~potem już tylko
+        ruch na żywo.
+  \item \textbf{Nadawanie:} klient wysyła \code{Transmit} z~wartościami
+        \emph{sygnałów}; usługa koduje je do bajtów wg DBC (z~walidacją zakresów),
+        wystawia na magistralę, a~odebrane echo (loopback) publikuje wszystkim
+        jako ramkę \code{TRANSMITTED}.
+\end{enumerate}
+
+% ======================= 3. TECHNOLOGIE =======================
+\section{Wykorzystane technologie}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{3.2cm} >{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{7.8cm}}
+\toprule
+\textbf{Technologia} & \textbf{Wersja / rola} & \textbf{Co wnosi do usługi}\\
+\midrule
+\endhead
+Go & 1.27 &
+Jeden język wszystkich serwisów Perla; lekkie wątki (\code{goroutine}),
+strukturalna współbieżność (\code{errgroup}), detektor wyścigów
+(\code{-race}); statyczny plik binarny bez zależności runtime.\\
+
+SocketCAN (Linux) & interfejs \code{can0} &
+Natywny, kernelowy dostęp do magistrali (\code{AF\_CAN}), wspierany przez cały
+ekosystem (systemd-networkd, \code{can-utils}, wirtualny \code{vcan} do testów);
+osobne gniazda odbioru i~nadawania; licznik zgubek kernela
+(\code{SO\_RXQ\_OVFL}).\\
+
+gRPC + Protobuf & API \code{can.v1} (buf) &
+Kontrakt API w~języku IDL (proto), wygenerowane, typowane klienty; natywne
+strumienie dwukierunkowe, kody statusów, deadline'y; kompaktowa binarna
+serializacja.\\
+
+\code{einride/can} & 0.17 &
+Biblioteka CAN dla Go: deskryptory DBC, (de)serializacja sygnałów fizycznych,
+nadajnik SocketCAN; narzędzie \code{cantool} generuje kod z~pliku DBC
+(\code{candb/gen}) — baza CAN staje się kodem, a~nie plikiem czytanym
+w~runtime.\\
+
+systemd & unit \code{Type=notify} &
+\code{READY=1} po otwarciu gniazd i~listenera, \code{WATCHDOG=1} przy postępie
+pętli odbioru, restart \code{Restart=always}, priorytet \code{Nice=-10},
+\code{CPUWeight=1000}; proces nieuprzywilejowany.\\
+
+\code{perlakit} (biblioteki własne) &
+\code{clock}, \code{logging}, \code{sdnotify}, \code{status} &
+Wspólne zegary, strukturalne logowanie z~limitami częstotliwości, integracja
+z~systemd i~raportowanie stanu do \code{health-monitor} — jedna implementacja
+współdzielona przez wszystkie serwisy Perla.\\
+
+buf + monorepo & \code{proto/}, \code{can-db/} &
+Jedno źródło prawdy dla API (proto) i~bazy CAN (DBC); kod wygenerowany
+w~buildzie, nigdy redagowany ręcznie — brak rozjazdu kontraktu.\\
+\bottomrule
+\end{longtable}
+
+\begin{notebox}[Dlaczego te technologie „pasują” do siebie]
+Zestaw jest spójny warstwowo: \emph{kernel} (SocketCAN) — \emph{domena}
+(einride/can + wygenerowany DBC) — \emph{kontrakt} (gRPC/Protobuf) —
+\emph{runtime} (Go) — \emph{praca operacyjna} (systemd + health-monitor).
+Każda warstwa ma ustandaryzowane, testowalne API i~nic nie wymaga plików
+konfiguracyjnych rozrzuconych po katalogu binarki.
+\end{notebox}
+
+% ======================= 4. ARCHITEKTURA I FLOW =======================
+\section{Architektura i przepływ informacji}
+
+\subsection{Moduły}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{3.6cm} >{\raggedright\arraybackslash}p{3.6cm} >{\raggedright\arraybackslash}p{7.2cm}}
+\toprule
+\textbf{Moduł} & \textbf{Pliki} & \textbf{Odpowiedzialność}\\
+\midrule
+\endhead
+\code{main} & \code{main.go}, \code{config.go}, \code{health.go} &
+Spięcie całości (wiring): walidacja flag, otwarcie magistrali i~listenera,
+złożenie pracy w~\code{errgroup}, kody wyjścia (0/1/2), ocena stanu zdrowia
+z~migawki statystyk.\\
+
+\code{server} & \code{server/server.go} &
+Adapter gRPC: obsługa strumienia \code{Subscribe} (żądania \code{add}/
+\code{remove} i~wysyłka ramek), mapowanie błędów \code{Transmit} na kody
+statusów, logi klientów.\\
+
+\code{bridge} & \code{internal/bridge/} &
+Serce usługi: reguły ramki (RTR, nieznane ID, błędy dekodowania), liczniki,
+sygnał życia dla watchdoga oraz \code{broker} — cache ostatniej ramki i~fan-out
+do subskrybentów z~ograniczonymi buforami.\\
+
+\code{codec} & \code{internal/codec/} &
+Tłumaczenie ramka $\leftrightarrow$ wiadomość gRPC na podstawie DBC: walidacja
+długości i~typu ID, dekodowanie sygnałów (wartość, jednostka, etykieta),
+kodowanie z~wartościami domyślnymi i~kontrolą zakresów.\\
+
+\code{canbus} & \code{internal/canbus/} &
+Adapter produkcyjny magistrali: własne gniazdo rx (surowe \code{recvmsg},
+\code{SO\_RXQ\_OVFL}, rozpoznawanie ramek lokalnych), gniazdo tx z~biblioteki
+einride; czasy ścienny i~monotoniczny zdejmowane tuż po odczycie.\\
+
+\code{bridgetest} & \code{internal/bridge/}\newline\code{bridgetest/} &
+Magistrala w~pamięci o~tym samym interfejsie \code{Bus} — dzięki niej cała
+ścieżka ramki jest testowana bez sprzętu i~bez \code{vcan0}.\\
+\bottomrule
+\end{longtable}
+
+Kluczowy zabieg architektoniczny to \textbf{szew} (interfejs) \code{bridge.Bus}
+z~metodami \code{Receive}, \code{Transmit} i~\code{KernelDropped}: rdzeń logiki
+(\code{bridge}, \code{codec}, \code{server}) nie zależy od syscalli ani sprzętu.
+W~produkcji pod szew podpięty jest \code{canbus.Bus} (SocketCAN), w~testach
+\code{bridgetest.Bus} (w~pamięci). To klasyczny wzorzec \emph{hexagonal /
+ports \& adapters}, który czyni całość deterministycznie testowalną.
+
+\subsection{Ścieżka odbioru ramki}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=5mm,
+  box/.style={draw=black!45, rounded corners=2pt, align=center, font=\small,
+              minimum height=8mm, inner sep=2.6mm, fill=#1},
+  hw/.style={box=orange!20},
+  proc/.style={box=teal!8},
+  cli/.style={box=blue!10},
+  arr/.style={-{Latex[length=2.2mm]}, thick, black!70},
+]
+\node[hw] (bus) {magistrala CAN — fizyczna (do $\sim$4000 ramek/s)};
+\node[proc, below=of bus] (rx) {\textbf{canbus.Bus} — rx: \code{recvmsg}, czasy, \code{SO\_RXQ\_OVFL}};
+\node[proc, below=of rx] (br) {\textbf{bridge} — pętla odbioru: liczniki, RTR, klasyfikacja};
+\node[proc, below=of br] (dec) {\textbf{codec.Decode} — sygnały wg DBC};
+\node[proc, below=of dec] (bk) {\textbf{broker} — cache (ID, źródło) + fan-out, bufor 256+\#DBC};
+\node[proc, below=of bk] (srv) {\textbf{server} — strumienie \code{Subscribe} (gRPC)};
+\node[cli, below=of srv] (cl) {klienci: data-logger, telemetry-uplink, vehicle-state};
+\draw[arr] (bus) -- (rx);
+\draw[arr] (rx) -- (br);
+\draw[arr] (br) -- (dec);
+\draw[arr] (dec) -- (bk);
+\draw[arr] (bk) -- (srv);
+\draw[arr] (srv) -- (cl);
+\end{tikzpicture}
+\caption{Ścieżka odbioru: od gniazda kernela do strumieni gRPC klientów.}
+\end{figure}
+
+\begin{enumerate}[itemsep=1pt, topsep=3pt]
+  \item \textbf{Kernel} dostarcza ramkę do gniazda rx. Pętla \code{Receive} czyta
+        ją przez \code{recvmsg}: razem z~danymi dostaje flagi (m.\,in.
+        \code{MSG\_DONTROUTE} oznacza ramkę nadaną \emph{z tego hosta}) i~dane
+        pomocnicze, w~których kernel raportuje licznik ramek zgubionych, zanim
+        zdążyły zostać odczytane (\code{SO\_RXQ\_OVFL}).
+  \item \textbf{Czas podwójny:} natychmiast po odczycie zdejmowany jest czas
+        ścienny (do logów i~klientów) oraz \code{CLOCK\_MONOTONIC} w~nanosekundach
+        (do mierzenia wieku i~odstępów — odporny na skoki zegara RTC/NTP).
+  \item \textbf{Reguły ramki} w~\code{bridge.handle}: licznik \code{frames\_rx},
+        zapis czasu ostatniej ramki, „bicie serca” dla watchdoga; ramki RTR
+        (zapytania bez danych) kończą tu swoją drogę.
+  \item \textbf{Dekodowanie DBC:} \code{codec.Decode} sprawdza, czy ramka jest
+        zdefiniowana w~DBC i~zgodna z~nią (typ ID, długość), po czym wylicza
+        sygnały fizyczne (wartość, jednostka, etykieta z~tabel wartości
+        \code{VAL\_}). Nieznane ID jest \emph{normalne} na magistrali —
+        pomijane po cichu; ramka niezgodna z~DBC zwiększa licznik
+        \code{decode\_errors}, a~ostrzeżenie w~logu podlega limitowi
+        częstotliwości (maks. jedno na ID na 10\,s), by gadatliwy węzeł
+        nie zalał journala i~nie spowolnił odbioru.
+  \item \textbf{Publikacja:} broker zapisuje ramkę do cache (osobno dla źródła
+        RECEIVED i~TRANSMITTED) i~\emph{bez blokowania} rozsyła ją do buforów
+        zainteresowanych klientów. Bufor klienta jest ograniczony (256 ramek
+        plus pojemność snapshotu), więc wolny klient traci \emph{swoje} ramki
+        (licznik \code{dropped\_slow\_subscriber}), a~nigdy nie spowalnia
+        magistrali ani innych klientów.
+  \item \textbf{Warstwa gRPC} przesyla ramki z~kanału klienta w~jego strumień
+        \code{Subscribe}; Protobuf zapewnia kompaktową, typowaną postać
+        (ID, nazwa, sygnały, surowe dane, oba czasy, źródło).
+\end{enumerate}
+
+\subsection{Subskrypcje i cache}
+
+Protokół \code{Subscribe} to jeden, długowieczny strumień dwukierunkowy:
+klient w~dowolnej chwili wysyła \code{add\{ids, sources\}} albo
+\code{remove\{ids\}}. Semantyka:
+\begin{itemize}[itemsep=1pt, topsep=3pt]
+  \item pusta lista \code{ids} = wszystkie wiadomości z~DBC; puste
+        \code{sources} = oba źródła;
+  \item po każdym \code{add} klient natychmiast dostaje \textbf{snapshot}:
+        najświeższą zbuforowaną ramkę każdego dodanego ID z~oryginalnym
+        timestampem — nie musi czekać na kolejną ramkę z~magistrali (kluczowe
+        przy rzadkich ramkach);
+  \item potem otrzymuje wyłącznie ruch na żywo; cache, listy ID oraz wysyłka
+        odbywają się pod jednym zamkiem, co gwarantuje, że ramka z~cache
+        \emph{zawsze} dotrze do klienta przed nowszą ramką live tego samego ID;
+  \item ID spoza DBC w~żądaniu \code{add} są pomijane z~ostrzeżeniem w~logu —
+        poprawne ID z~tego samego żądania są subskrybowane.
+\end{itemize}
+
+\subsection{Nadawanie (Transmit) i loopback}
+
+Klient nie pisze surowych bajtów — wysyła \emph{wartości sygnałów}.
+\code{codec.Encode} buduje ramkę wg DBC: pominięte sygnały dostają wartości
+domyślne z~DBC, wartości spoza zakresów są odrzucane (nigdy „przycinane”),
+powtórzone sygnały odrzucane, nieznane ID/sygnał — odrzucane. Zapis na
+magistralę ma twardy limit czasu (1\,s), by pełna kolejka nadawcza
+(np. przy bus-off) nie zawiesiła usługi.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=5mm,
+  box/.style={draw=black!45, rounded corners=2pt, align=center, font=\small,
+              minimum height=8mm, inner sep=2.6mm, fill=#1},
+  hw/.style={box=orange!20},
+  proc/.style={box=teal!8},
+  cli/.style={box=blue!10},
+  arr/.style={-{Latex[length=2.2mm]}, thick, black!70},
+  dasharr/.style={-{Latex[length=2.2mm]}, thick, dashed, black!55},
+]
+\node[cli] (cl) {klient (RPC \code{Transmit})};
+\node[proc, below=of cl] (srv) {\textbf{server} — mapowanie błędów na statusy gRPC};
+\node[proc, below=of srv] (txr) {\textbf{bridge.Transmit} — limit czasu 1\,s};
+\node[proc, below=of txr] (enc) {\textbf{codec.Encode} — walidacja DBC, wartości domyślne};
+\node[proc, below=of enc] (tx) {\textbf{canbus.Bus} — gniazdo tx};
+\node[hw, below=of tx] (bus) {magistrala CAN};
+\node[proc, right=16mm of tx] (lb) {echo loopback\\(flaga \code{MSG\_DONTROUTE})};
+\node[proc, below=8mm of lb] (pub) {publikacja jak każda\\ramka: źródło \code{TRANSMITTED}};
+\draw[arr] (cl) -- (srv);
+\draw[arr] (srv) -- (txr);
+\draw[arr] (txr) -- (enc);
+\draw[arr] (enc) -- (tx);
+\draw[arr] (tx) -- (bus);
+\draw[dasharr] (tx.east) -- node[above, font=\scriptsize, black!60] {echo} (lb.west);
+\draw[dasharr] (lb) -- (pub);
+\end{tikzpicture}
+\caption{Ścieżka nadawania: kodowanie sygnałów wg DBC i~powrót przez loopback
+do jedynego miejsca publikacji.}
+\end{figure}
+
+\begin{keybox}[Jedno miejsce publikacji]
+\code{Transmit} \emph{nie} publikuje ramki do subskrybentów. Ramka wraca przez
+loopback SocketCAN do gniazda rx (oznaczona flagą \code{MSG\_DONTROUTE})
+i~dopiero tam jest dekodowana i~publikowana jako źródło \code{TRANSMITTED}.
+Dzięki temu: (1)~istnieje dokładnie jedna ścieżka publikacji — brak duplikacji
+kodu i~ryzyka rozjazdu; (2)~klienci rozróżniają własne polecenia od stanu
+magistrali; (3)~widoczne są też ramki nadane przez inne lokalne procesy
+(np. \code{cansend}).
+\end{keybox}
+
+\subsection{Dwa zegary: czas ścienny i monotoniczny}
+
+Każda odebrana ramka niesie \code{timestamp} (czas ścienny — wygodny dla logów,
+ale mogący „przeskoczyć” po NTP/RTC) oraz \code{received\_mono\_ns}
+(\code{CLOCK\_MONOTONIC} — wspólny dla wszystkich procesów od startu systemu).
+Klient liczy wiek i~odstępy na zegarze monotonicznym, a~informacje człowiekowi
+prezentuje w~czasie ściennym. To standardowa praktyka systemów
+soft-realtime: \emph{nigdy nie mierz interwałów zegarem, który ktoś może
+przestawić}.
+
+\subsection{Zdrowie, metryki i watchdog}
+
+Usługa raportuje stan do \code{health-monitor} (po gRPC) i~do systemd:
+\begin{itemize}[itemsep=1pt, topsep=3pt]
+  \item \textbf{OK} — od startu; cicha magistrala przez pierwsze 3\,s to nadal OK;
+  \item \textbf{DEGRADED} — brak ramki od $\geq$3\,s (pojazd może po prostu
+        stać wyłączony — dlatego cisza \emph{nigdy} nie jest FAILED);
+  \item \textbf{FAILED} — tylko tuż przed wyjściem z~błędu krytycznego
+        (interfejs zniknął, listener nie wstał).
+\end{itemize}
+
+Metryki (nazwy to kontrakt między serwisami): liczniki \code{frames\_rx},
+\code{frames\_tx}, \code{decode\_errors},
+\code{dropped\_slow\_}\allowbreak\code{subscriber},
+\code{rx\_kernel\_}\allowbreak\code{dropped} oraz wskaźniki \code{subscribers}
+i~\code{last\_frame\_}\allowbreak\code{age\_ms}. Pętla odbioru budzi się co najwyżej co 1\,s także
+na cichej magistrali i~„bije” watchdogowi (\code{WATCHDOG=1}) tylko wtedy, gdy
+odnotowała postęp — więc \emph{zawieszona} pętla zostanie zrestartowana przez
+systemd w~ciągu \code{WatchdogSec=5\,s}, a~sama cisza na magistrali nie
+wywoła fałszywego alarmu.
+
+\subsection{Cykl życia i zatrzymanie}
+
+Start: walidacja flag (błąd = wyjście 2) $\rightarrow$ otwarcie gniazd CAN
+i~listenera gRPC $\rightarrow$ pierwszy raport zdrowia $\rightarrow$
+\code{READY=1} dla systemd $\rightarrow$ start grupy wątków (\code{errgroup}):
+pętla odbioru, serwer gRPC, watchdog, raportowanie zdrowia (tick co 500\,ms)
+i~wątek zamykający.
+
+\code{SIGINT}/\code{SIGTERM} uruchamiają ograniczony czasowo graceful stop:
+\code{STOPPING=1} $\rightarrow$ zamknięcie strumieni \code{Subscribe}
+(inaczej klient, który przestał czytać i~zablokował się na kontroli przepływu
+HTTP/2, wstrzymałby zatrzymanie aż do twardego SIGKILL od systemd)
+$\rightarrow$ \code{GracefulStop} gRPC z~grace 2\,s $\rightarrow$ twarde
+zamknięcie połączeń $\rightarrow$ końcowa migawka metryk i~raport STOPPING.
+
+Kody wyjścia mają znaczenie operacyjne: \textbf{0} — czysty stop;
+\textbf{1} — błąd krytyczny (systemd restartuje usługę co 1\,s bez limitu prób,
+bo brak adaptera to stan przejściowy, a~nie trwała awaria);
+\textbf{2} — błąd konfiguracji (restart nic nie zmieni — wymagana interwencja).
+
+\subsection{Tryby awarii}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{5.2cm} >{\raggedright\arraybackslash}p{9.4cm}}
+\toprule
+\textbf{Sytuacja} & \textbf{Zachowanie}\\
+\midrule
+\endhead
+Brak interfejsu przy starcie & wyjście 1, systemd odradza proces co 1\,s (bez limitu), aż adapter się pojawi.\\
+Interfejs znika w~trakcie pracy & błąd odczytu, raport FAILED, wyjście 1, restart jak wyżej.\\
+ID ramki spoza DBC & pomijane po cichu (to normalny ruch magistrali).\\
+Ramka niezgodna z~DBC & rośnie licznik \code{decode\_errors}; ostrzeżenie maks. raz na ID na 10\,s.\\
+Wolny klient gRPC & jego ramki są gubione przy pełnym buforze (licznik
+\code{dropped\_slow\_subscriber}); pozostali klienci i~magistrala nieodczuwalni.\\
+Kernel gubi ramki (pełna kolejka gniazda) & widoczne w~liczniku \code{rx\_kernel\_dropped}.\\
+Zawieszona pętla odbioru & watchdog nie dostaje bicia, systemd restartuje w~$\leq$5\,s.\\
+\code{health-monitor} niedostępny & reporter ponawia w~tle; praca usługi nie jest zaburzona.\\
+\bottomrule
+\end{longtable}
+
+% ======================= 5. UŻYCIE =======================
+\section{Użycie}
+
+\subsection{Uruchomienie i flagi}
+
+\begin{lstlisting}
+can-bridge -i=vcan0 -addr=localhost:50051 \
+           -health-addr=localhost:50053 -log-level=info
+\end{lstlisting}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{8.7cm}}
+\toprule
+\textbf{Flaga} & \textbf{Domyślnie} & \textbf{Znaczenie i walidacja}\\
+\midrule
+\endhead
+\code{-i} & \code{vcan0} & nazwa interfejsu SocketCAN; walidowana wg reguł
+kernela (1–15 bajtów, bez białych znaków, \code{/}, \code{:}). Nie jest
+sprawdzane, czy interfejs istnieje — brak adapteru to błąd \emph{runtime},
+a~nie konfiguracji.\\
+\code{-addr} & \code{localhost:50051} & adres nasłuchu gRPC (\code{host:port});
+nasłuch poza loopback wywołuje ostrzeżenie w~logu (\code{Transmit} nie ma
+uwierzytelniania — patrz uwaga o bezpieczeństwie).\\
+\code{-health-addr} & \code{localhost:50053} & adres usługi \code{health-monitor}.\\
+\code{-log-level} & \code{info} & \code{debug|info|warn|error}.\\
+\bottomrule
+\end{longtable}
+
+Każda flaga jest sprawdzana przy starcie; niepoprawna wartość kończy proces
+kodem 2. Wiadomości gRPC są limitowane do 64\,KiB, by pojedyncze żądanie nie
+obciążało brokera (pełna subskrypcja zajmuje poniżej 1\,KiB).
+
+\subsection{Konsumenci i wzorzec użycia po stronie klienta}
+
+Klienci — \code{data-logger}, \code{telemetry-uplink}, \code{vehicle-state} —
+korzystają ze wspólnego klienta \code{perlakit/bridgeclient.Run}: otwierają
+strumień, wysyłają \emph{jeden} \code{SubscribeRequest} na start i~w~przypadku
+zerwania połączenia automatycznie łączą się ponownie (z~backoffem). Wzorzec
+subskrypcji:
+
+\begin{lstlisting}
+// Subscribe: strumien dwukierunkowy
+req := &canpb.SubscribeRequest{
+  Action: &canpb.SubscribeRequest_Add{Add: &canpb.Subscription{
+    Ids:     []uint32{0x0C1, 0x0C2}, // pusta lista = wszystkie ID z DBC
+    Sources: nil,                    // nil = RECEIVED i TRANSMITTED
+  }}}
+// dalej: stream.Recv() -> Frame{id, name, signals[], raw_data,
+//                               timestamp, received_mono_ns, source}
+\end{lstlisting}
+
+\begin{notebox}[Bezpieczeństwo]
+Usługa celowo nasłuchuje na \code{localhost}; uwierzytelnianie \code{Transmit}
+jest odroczone (ADR 0002) — wszystko działa lokalnie na pojedynczym urządzeniu,
+a~nasłuch na adres spoza loopback daje wyraźne ostrzeżenie w~logu. Listy
+dozwolonych ramek TX i~limity szybkości nadawania są planowane oddzielnie.
+\end{notebox}
+
+\subsection{Wdrożenie (systemd)}
+
+Szablon \code{can-bridge.service} instalowany jest jako
+\code{perla-can-bridge.service} (część \code{perla.target}) i~uruchamia usługę
+nieuprzywilejowaną (gniazda \code{AF\_CAN} nie wymagają capabilities
+na Raspberry Pi~OS) z~podwyższonym priorytetem (\code{Nice=-10},
+\code{CPUWeight=1000}) — to krytyczna ścieżka całego systemu. Interfejs CAN
+podnosi \code{systemd-networkd} (bitrate z~konfiguracji), więc nie ma ręcznych
+\code{ip link} po restarcie. Logi trafiają do journald jako ustrukturyzowane
+rekordy \code{slog}.
+
+\subsection{Środowisko deweloperskie i testy}
+
+\begin{itemize}[itemsep=1pt, topsep=3pt]
+  \item cała ścieżka ramki testowana jest na \code{bridgetest.Bus} w~pamięci
+        oraz na \code{bufconn} dla gRPC — bez sprzętu i~bez \code{vcan0};
+  \item testy adaptera SocketCAN wymagają \code{vcan0} i~są automatycznie
+        pomijane, gdy go nie ma;
+  \item detektor wyścigów (\code{go test -race}) działa w~CI; dekodowanie ma
+        budżet alokacji (maks. 5 alokacji na ramkę) i~benchmark — pętla
+        odbioru nie zaśmieca odśmiecania pamięci.
+\end{itemize}
+
+% ======================= 6. ZALETY =======================
+\section{Zalety obecnie użytych technologii}
+
+\begin{description}[leftmargin=1.4em, itemsep=2pt, topsep=3pt]
+  \item[Go + goroutines + errgroup] — dla usługi czysto wejścia/wyjścia
+        (odbiór, fan-out, serwowanie strumieni) model wątkowy Go jest
+        proporcjonalny do problemu: brak async/await, kanały jako kolejki,
+        \code{errgroup} jako strukturalna współbieżność (pierwszy błąd
+        anuluje pozostałe). Detektor wyścigów daje tanią pewność
+        współbieżności, a~GC nie jest wąskim gardłem, bo gorąca ścieżka ma
+        budżet alokacji.
+  \item[SocketCAN + surowe \code{recvmsg}] — bezpośredni dostęp do tego, co
+        daje kernel: flagi wiadomości (rozpoznanie ramek lokalnych), licznik
+        zgubek \code{SO\_RXQ\_OVFL}, brak warstw pośrednich. Gniazdo
+        nieblokujące jest zarejestrowane w~pollerze sieciowym Go, więc pętla
+        odbioru integruje się z~runtime bez osobnej maszyny asynchronicznej.
+  \item[gRPC + Protobuf] — kontrakt zamiast konwencji: schemat w~pliku
+        \code{.proto} jest wersjonowany, przeglądany w~code review i~generuje
+        typowane klienty; strumienie, kody statusów i~limity rozmiaru są
+        częścią protokołu, a~nie ręcznie dopisywanym JSON-em. Serializacja
+        binarna jest kilkukrotnie mniejsza od JSON — istotne na słabym CPU.
+  \item[Generowanie kodu z DBC (cantool)] — baza CAN traktowana jak kod:
+        zmiana DBC to zmiana w~repozytorium, build, review i~testy; brak
+        plików czytywanych z~katalogu w~runtime oznacza brak całej klasy
+        awarii (brak pliku, zepsuty plik, „pierwszy znaleziony plik”).
+  \item[systemd notify + watchdog] — deklaratywna praca operacyjna:
+        gotowość, wykrywanie zacięć i~restarty są odpowiedzialnością
+        menedżera systemu, a~nie skryptów; \code{Restart=always} bez limitu
+        prób sprawia, że chwilowy brak adapteru nie wymaga ludzkiej
+        interwencji po jego powrocie.
+  \item[Wspólne biblioteki \code{perlakit}] — zegar, logowanie z~limiterem,
+        \code{sdnotify} i~reporter stanu są współdzielone między
+        serwisami: raz przetestowane, wszędzie identyczne zachowanie.
+\end{description}
+
+% ======================= 7. PORÓWNANIE =======================
+\section{Porównanie z poprzednią generacją (dbc-can-bridge)}
+
+\subsection{Stara aplikacja w pigułce}
+
+Poprzednik — \code{dbc-can-bridge} (crate \code{can-receiver} v0.1.9, ostatni
+commit: sierpień 2026) — to aplikacja w~Rust (edition 2024, tokio), która:
+\begin{itemize}[itemsep=1pt, topsep=3pt]
+  \item czytała ramki z~SocketCAN (ARM64) \emph{lub} z~adaptera USB-CAN
+        Waveshare (x86/Windows — wybór ścieżki kompilacji przez \code{cfg});
+  \item parsowała plik \code{.dbc} w~runtime (pierwszy znaleziony obok
+        binarki) biblioteką \code{can-dbc}, a~kody błędów mapowała z~pierwszego
+        pliku \code{.csv} (konwencja: ramki o~nazwach kończących się na
+        \code{\_NODE} / \code{\_EMCY}, pierwszy sygnał ramki traktowany jako kod,
+        a~jego nazwa trafiała w~pole \code{unit});
+  \item serwowała dane protokołem WebSocket (JSON) na \code{0.0.0.0:8080}:
+        \code{subscribe} po \emph{nazwach} wiadomości, snapshot + aktualizacje,
+        osobny strumień surowych ramek (domyślnie włączony), \code{transmit}
+        surowych bajtów (tylko ARM64);
+  \item konfigurowała się plikiem \code{config.txt} tworzonym przy pierwszym
+        uruchomieniu obok binarki; logi: simplelog na terminal i~do pliku
+        \code{logs/can-receiver-*.log};
+  \item komunikowała się kanałami \emph{nieograniczonymi (\code{unbounded})};
+  \item nie miała monitoringu zdrowia, watchdoga ani integracji z~systemd
+        (interfejs CAN podnosiło się ręcznie przez \code{ip link} po każdym
+        boocie), ani zaplanowanego zatrzymania.
+\end{itemize}
+
+Był to projekt \emph{narzędziowo-diagnostyczny}: świetny do podglądu magistrali
+z~przeglądarki (klienty testowe HTML) i~pracy przy biurku na adapterze
+Waveshare, ale nie spełniał wymogów usługi pokładowej pracującej 24/7
+na Raspberry Pi w~pojeździe.
+
+\subsection{Co $\rightarrow$ na co $\rightarrow$ dlaczego}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{2.8cm} >{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{2.9cm} >{\raggedright\arraybackslash}p{6.2cm}}
+\toprule
+\textbf{Obszar} & \textbf{Było (Rust)} & \textbf{Jest (Go)} & \textbf{Dlaczego to dobry wybór}\\
+\midrule
+\endhead
+
+Język i~runtime &
+Rust 2024 + tokio; dwa runtime'y w~osobnych wątkach &
+Go 1.27 + \code{errgroup} &
+Jeden język całego systemu Perla (wspólny \code{perlakit}, wygenerowane
+klienty gRPC). Dla usługi I/O-bound przewaga Rusta (brak GC) nie jest
+kluczowa, a koszt utrzymania dwóch ekosystemów znika. Współbieżność Go
+jest prostsza do audytu; \code{-race} daje tanią pewność.\\
+
+Transport danych &
+WebSocket + ręcznie układany JSON; nasłuch \code{0.0.0.0:8080} &
+gRPC + Protobuf (\code{can.v1}); loopback; limit 64\,KiB &
+Kontrakt IDL zamiast niepisanej umowy JSON: typowanie, wersjonowanie,
+wygenerowane klienty, kody statusów (\code{InvalidArgument}/
+\code{Unavailable}), natywne strumienie. Mniejszy ruch binarny na słabym
+CPU. Nasłuch tylko lokalny — zasada minimalnej powierzchni ataku.\\
+
+Model subskrypcji &
+\code{subscribe} po \emph{nazwach} wiadomości; snapshot całej mapy; osobny
+strumień raw (zawsze wszystkie ramki) &
+\code{add}/\code{remove} po \emph{ID} z~wyborem źródła (RECEIVED/
+TRANSMITTED); snapshot per ID z~cache; surowe dane w~polu \code{raw\_data} &
+Jeden strumień zamiast dwóch ścieżek; filtrowanie u~źródła; klient dostaje
+dokładnie to, czego chce, bez ruchu „wszystko naraz”. Źródło ramki jest
+rozróżnialne (własna transmisja vs magistrala) — wcześniej echo kernelowe
+było publikowane jak zwykła ramka odebrana.\\
+
+Baza DBC &
+parsowanie \code{.dbc} w~runtime z~katalogu binarki + mapa błędów
+z~pierwszego \code{.csv} (konwencja sufiksów) &
+generowanie kodu z~\code{can-db} w~buildzie (\code{cantool}); etykiety
+wartości prosto z~tabel \code{VAL\_} DBC &
+Single source of truth: DBC jest w~repozytorium, zmiana przechodzi przez
+review i~testy. Znika cała klasa awarii runtime (brak pliku, zepsuty plik,
+niejednoznaczny „pierwszy znaleziony”). Mapowanie błędów przestaje być
+konwencją zaszytą w~kodzie.\\
+
+Nadawanie &
+\code{transmit} surowych bajtów (tylko ARM64); klient sam kodował sygnały;
+brak walidacji DBC &
+\code{Transmit} na poziomie \emph{sygnałów}: kodowanie wg DBC, wartości
+domyślne, kontrola zakresów, status \code{INVALID\_}\allowbreak\code{ARGUMENT} &
+Błąd wychwytywany na granicy systemu, a~nie na magistrali; klient myśli
+sygnałami (abstrakcja), nie bitami; pełna symetria z~ścieżką dekodowania.\\
+
+Backpressure i~wolni klienci &
+kanały \code{unbounded} wszędzie — kolejki rosną bez granic, ryzyko
+wyczerpania pamięci &
+ograniczony bufor per klient (256+\#DBC); publikacja nieblokująca;
+straty liczone (\code{dropped\_slow\_}\allowbreak\code{subscriber}); logi poza zamkiem &
+Wolny klient traci \emph{swoje} ramki zamiast zagrażać usłudze; straty są
+mierzalne; pętla odbioru nigdy nie czeka na wejście/wyjście pod mutexem
+(zasada: nie blokuj pod zamkiem).\\
+
+Straty kernela &
+niewidoczne &
+\code{SO\_RXQ\_OVFL} — licznik \code{rx\_kernel\_}\allowbreak\code{dropped} &
+Przycięta pętla odbioru staje się \emph{widocznym} faktem operacyjnym,
+a~nie cichą utratą danych.\\
+
+Czasy ramki &
+tylko czas ścienny (\code{now\_local()}) &
+czas ścienny + \code{CLOCK\_MONOTONIC} tuż po \code{recvmsg} &
+Pomiary wieku i~odstępów niezależne od skoków NTP/RTC; klient porównuje
+z~własnym \code{clock\_gettime}. Standard w~systemach pomiarowych.\\
+
+Zdrowie i~cykl życia &
+brak monitoringu, brak watchdoga; Ctrl+C ubija proces; restart ręczny &
+systemd \code{Type=notify}; watchdog 5\,s (tylko przy postępie); raport
+OK / DEGRADED / FAILED do \code{health-monitor}; graceful stop z~grace 2\,s;
+kody wyjścia 0/1/2; \code{Restart=}\allowbreak\code{always} &
+Samonaprawialność: zacięcie wykryte w~sekundy, brak adapteru odtwarzany
+automatycznie, czysty stop nie gubi raportów; stany usług widoczne
+centralnie.\\
+
+Konfiguracja &
+\code{config.txt} tworzony przy pierwszym uruchomieniu obok binarki &
+flagi CLI walidowane przy starcie (błąd = wyjście 2); wartości
+z~\code{perla.yaml}; szablon unitu systemd &
+Fail-fast z~jednoznacznym kodem błędu; konfiguracja deklaratywna
+i~versionowana, bez efektów ubocznych „plik zrodzi się sam” (ADR 0008).\\
+
+Logowanie i~obserwowalność &
+simplelog: terminal + plik; każdy błąd dekodowania logowany na gorąco &
+\code{slog} ustrukturyzowany do journald; limiter ostrzeżeń (1 na ID na
+10\,s); metryki kontraktowe (liczniki/wskaźniki) &
+Log nie zalewa journala, gdy węzeł nadaje złe ramki 100$\times$/s; dane
+operacyjne dostępne metrykami, a~nie tylko grepem po logach.\\
+
+Architektura i~testowalność &
+monolit ze ścieżkami \code{cfg} per platforma; testy tylko wokół
+parsowania DBC ($\sim$0{,}85\,tys. linii) &
+warstwy ze szwem \code{Bus} (produkcja/test); pełny zestaw testów
+jednostkowych w~każdym module + testy integracyjne bez sprzętu;
+\code{-race}; budżety alokacji &
+Testy ścieżki ramki bez \code{vcan0} i~bez adaptera — deterministyczne
+i~szybkie w~CI; szew pozwala dodać nowy transport bez ruszania rdzenia
+(open/closed).\\
+
+Obsługiwane platformy &
+x86: adapter USB-CAN Waveshare (Windows, macOS, Linux); ARM64: SocketCAN —
+wybór w~kompilacji &
+Linux + SocketCAN (cel: Raspberry Pi); testy na \code{vcan0} i~magistrali
+w~pamięci &
+Usługa pokładowa ma jeden cel produkcyjny; usunięcie drugiego sterownika
+zmniejsza powierzchnię błędów o~połowę. Praca przy biurku jest pokryta
+przez wirtualne interfejsy i~testy.\\
+
+\bottomrule
+\end{longtable}
+
+\subsection{Omówienie najważniejszych zmian}
+
+\subsubsection{Z WebSocket/JSON na gRPC/Protobuf — kontrakt zamiast konwencji}
+W~starej aplikacji protokół opisywała dokumentacja (\code{WEBSOCKET\_API.md})
+i~\code{serde} po stronie serwera; każdy klient powtarzał tę samą wiedzę
+ręcznie (klienty testowe HTML). W~nowej — prawdą jest plik \code{can.proto}
+w~\code{proto/perla/can/v1/}, z~którego \code{buf} generuje kod serwera
+i~klientów. Zmiana pola jest widoczna w~rejestrze zmian; niezgodne zmiany
+łamą kompilację, a~nie proces na pojeździe. Semantyka błędów
+(\code{INVALID\_ARGUMENT} vs \code{UNAVAILABLE}) jest częścią kontraktu.
+
+\subsubsection{Z pliku DBC w runtime na codegen w buildzie}
+Stare podejście: binarka przy starcie szuka \emph{pierwszego} pliku
+\code{.dbc} w~swoim katalogu, parsuje go i~— najlepiej jak umie — mapuje
+kody błędów z~pierwszego \code{.csv}. To szybkie w~zbudowaniu, ale źródło
+awarii operacyjnych: binarka skopiowana bez pliku, wersja pliku niezgodna
+z~binarką, dwie wersje DBC w~jednym katalogu. Nowe: \code{can-db}
+w~monorepo generuje kod (\code{candb/gen}), a~DBC przechodzi tę samą ścieżkę
+review co kod. Podejście „dane pojazdu jak kod” eliminuje cały ten cykl
+błędów — problem „działa u~mnie, nie działa na pojeździe” znika w~momencie
+kompilacji.
+
+\subsubsection{Z kanałów nieograniczonych na ograniczone buforowanie z pomiarem}
+\code{unbounded\_channel} to najprostszy sposób uniknięcia blokowania
+w~tokio, ale przenosi koszt z~producenta na pamięć: wolny klient WebSocket
+pozostawiał rosnącą kolejkę wiadomości do wysłania. Nowy broker wstawia
+ramkę do bufora klienta bez blokowania; bufor pełny $\Rightarrow$ ramka
+tego klienta jest gubiona i~zliczana, a~magistrala, pętla odbioru
+i~pozostali klienci są nieodczuwalni. To zasada systemów soft-realtime:
+\emph{lepiej świadomie gubić i to mierzyć, niż zwlekać, aż padnie wszystko}.
+
+\subsubsection{Z „proces po prostu działa” na zarządzany cykl życia}
+Stara aplikacja żyła, dopóki żyła; o~jej stanie wiedział tylko terminal,
+z~którego ją uruchomiono. Nowa jest pełnoprawnym obywatelem systemd:
+zgłasza gotowość, karmi watchdog, raportuje stany i~metryki do
+\code{health-monitor}, kończy się z~kodem zależnym od przyczyny i~jest
+restartowana bez limitu prób. „Czy most żyje i~dlaczego nie” jest pytaniem
+do systemu, a~nie powodem do logowania przez SSH na pojazd.
+
+\subsubsection{Z surowej transmisji na nadawanie sygnałowe}
+Stary \code{transmit} przyjmował bajty od klienta — klient musiał sam
+zakodować sygnały, a~serwer nie mógł zweryfikować zgodności z~DBC. Nowy
+\code{Transmit} przyjmuje wartości sygnałów, sam koduje ramkę (domyślne
+z~DBC, kontrola zakresów, spójność nazwy), a~niezgodność kończy się
+\code{INVALID\_ARGUMENT} zamiast ramką-śmieciem na magistrali. Dla
+bezpieczeństwa pojazdu to przesunięcie powierzchni błędu z~magistrali
+na granicę API — błąd odrzuca serwer, zanim cokolwiek dotknie sprzętu.
+
+\subsubsection{Rozdzielenie źródeł ramek (RECEIVED vs TRANSMITTED)}
+W~starej aplikacji echo własnej transmisji (loopback kernela) publikowane
+było jak zwykła ramka z~magistrali — klient nie mógł odróżnić stanu
+pojazdu od echa własnego polecenia. Teraz flaga \code{MSG\_DONTROUTE}
+z~\code{recvmsg} pozwala oznaczyć ramki lokalne; cache i~subskrypcje działają
+per źródło, a~usługa widzi też ramki innych procesów lokalnych
+(np. \code{cansend}). Klient dostaje pełny, spójny obraz: co przyjechało
+z~magistrali, a~co zostało nadane z~tego urządzenia.
+
+\subsection{Co zostało świadomie porzucone}
+
+\begin{itemize}[itemsep=1pt, topsep=3pt]
+  \item \textbf{Adapter USB-CAN Waveshare (x86/Windows)} — cel produkcyjny to
+        Raspberry Pi z~SocketCAN; utrzymywanie drugiego sterownika (tryb
+        synchroniczny, konfiguracja baudrate przez API) to koszt bez
+        korzyści. Pracę przy biurku pokrywają interfejs \code{vcan}
+        i~magistrala w~pamięci.
+  \item \textbf{Strumień surowych ramek „wszystko albo nic”} — zastąpiony
+        przez pole \code{raw\_data} w~każdej ramce i~precyzyjną subskrypcję
+        po ID; gdyby kiedyś pełny sniffer był potrzebny, szew \code{Bus}
+        pozwala go dorobić bez ruszania rdzenia.
+  \item \textbf{Mapowanie kodów błędów z CSV} — tę samą wartość dostarczają
+        tabele \code{VAL\_} w~DBC (pole \code{label}); konwencja „sufiks
+        \code{\_NODE} / \code{\_EMCY} + pierwszy sygnał” nie jest już potrzebna:
+        wiadomości bez sygnałów przechodzą z~pustą listą sygnałów
+        i~surowymi danymi.
+\end{itemize}
+
+\subsection{Bilans liczbowy}
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+ & \textbf{dbc-can-bridge (Rust)} & \textbf{can-bridge (Go)}\\
+\midrule
+Kod produkcyjny (linii) & $\sim$1{,}7\,tys. & $\sim$1{,}6\,tys.\\
+Kod testowy (linii) & $\sim$0{,}85\,tys. & $\sim$1{,}5\,tys.\\
+Ścieżki sprzętowe & 2 (Waveshare, SocketCAN) & 1 + magistrala testowa\\
+Tryby awarii opisane i~obsłużone & znikome & pełne mapowanie (rozdz.\,4.9)\\
+Monitoring / auto-restart / watchdog & brak & systemd + health-monitor\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Porównywalna objętość kodu produkcyjnego oznacza, że różnica \emph{nie} polega
+na jego ilości — polega na tym, \textbf{co} ten kod robi: obsłudze przypadków
+brzegowych, pomiarach, testach i~operacyjności.
+
+% ======================= 8. PRAKTYKI =======================
+\section{Dobre praktyki zrealizowane w nowym kodzie}
+
+\begin{description}[leftmargin=1.4em, itemsep=2pt, topsep=3pt]
+  \item[Jedna odpowiedzialność (SRP)] — każdy pakiet ma jedną, nazwaną rolę:
+        \code{canbus} rozmawia wyłącznie z~kernelem (i tylko on), \code{codec}
+        tłumaczy DBC, \code{bridge} ustala reguły i~publikuje, \code{server}
+        tylko adaptuje gRPC.
+  \item[Dependency inversion / ports \& adapters] — rdzeń zależy od interfejsu
+        \code{Bus}, a~nie od syscalli; implementacja testowa wchodzi w~to samo
+        gniazdo co produkcyjna. Zmiana transportu nie dotyka rdzenia.
+  \item[Fail-fast i~kodowane przyczyny] — zła flaga: natychmiastowe wyjście 2
+        (nie restartuj — napraw); błąd runtime: wyjście 1, a~o restarcie
+        decyduje systemd. Konfiguracja jest walidowana, zanim cokolwiek
+        zostanie otwarte.
+  \item[Single source of truth] — API: proto; DBC: \code{can-db}; nazwy metryk:
+        kontrakt z~\code{health-monitor}. Nic nie istnieje w~dwóch miejscach
+        (w~starym: nazwy wiadomości w~DBC \emph{i} w~dokumentacji protokołu
+        \emph{i} u~klientów).
+  \item[Backpressure by design] — żadna operacja na gorącej ścieżce nie
+        blokuje: publikacja do pełnego bufora gubi i~zlicza, logi są skracane
+        limiterem, zapis na magistralę ma deadline, zatrzymanie ma grace.
+  \item[Obserwowalność] — ustrukturyzowane logi, metryki kontraktowe, stany
+        zdrowia; błędy dzielone na „normalne” (nieznane ID), „zliczane”
+        (\code{decode\_errors}) i~„krytyczne” (wyjście 1) — zamiast jednego
+        worka \code{error!}.
+  \item[Dokumentacja jako część codebase'u] — \code{doc.go} (godoc),
+        \code{docs/architecture.md} (mapa modułów i~\emph{niezmienniki}:
+        „czego nie wolno złamać”), \code{\_README.md} (dla operatorów), ADR-y
+        (dlaczego tak). Decyzje są zapisane tam, gdzie będzie ich szukał
+        przyszły opiekun.
+  \item[Wydajność testowana, nie deklarowana] — pokrycie reguł, detektor
+        wyścigów (\code{-race}), budżety alokacji i~benchmark dekodowania
+        traktowane są jak wymagania, nie jak życzenia.
+\end{description}
+
+% ======================= 9. PODSUMOWANIE =======================
+\section{Podsumowanie}
+
+\code{can-bridge} realizuje jeden, precyzyjnie ograniczony cel: być jedynym,
+niezawodnym, obserwowalnym mostem między fizyczną magistralą CAN a~resztą
+systemu pojazdu. Zestaw technologii — Go, SocketCAN, gRPC/Protobuf,
+generowany kod z~DBC, systemd, wspólne biblioteki \code{perlakit} — nie jest
+zbiorem nowinek, lecz spójnym stosem, w~którym każda warstwa rozwiązuje
+problemy swojej klasy: kernel mierzy straty, broker pilnuje backpressure,
+kontrakt pilnuje zgodności API, systemd pilnuje życia procesu.
+
+Względem poprzednika (\code{dbc-can-bridge} w~Rust) zmiana jest migracją
+\emph{narzędzia diagnostycznego} w~\emph{usługę pokładową}: te same funkcje
+odbioru, dekodowania i~nadawania, wzbogacone o to, czego wymaga praca
+całodobowa w~pojeździe — kontrakt API, backpressure, samonaprawialność,
+obserwowalność i~testy bez sprzętu. Objętość kodu pozostała porównywalna;
+to, co urosło, to testy i~obsługa przypadków brzegowych — czyli dokładnie
+to, co odróżnia prototyp od produktu.
+
+\vspace{6mm}
+\begin{keybox}[Jedno zdanie dla zespołu]
+Stary most \emph{pokazywał} dane z~CAN; nowy most \emph{zarządza} nimi:
+mierzy, ogranicza, restartuje się i~składa raport — a~klienci postrzegają go
+wyłącznie przez stabilny, typowany kontrakt \code{can.v1}.
+\end{keybox}
+
+\end{document}
